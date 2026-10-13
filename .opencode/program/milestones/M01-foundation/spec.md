@@ -22,6 +22,12 @@ Fresh-shell build/test/coverage/architecture commands pass and leave no untracke
 - `Vendor/entrevoix-shared/Sources/EntrevoixCore/Application/DictationCoordinator.swift`
 - `Vendor/entrevoix-shared/Sources/EntrevoixCore/Application/ConnectionTestCoordinator.swift`
 - `Tests/EntrevoixTests/FoundationContractsTests.swift`
+- `.opencode/program/PROJECT.md`
+- `.opencode/program/DECISIONS.md`
+- `.opencode/program/ROADMAP.md`
+- `.opencode/program/milestones/*/spec.md`
+
+Planning paths above are a tracking-only ownership exception (D006): permit initial tracking of approved L1-written documents and inclusion of logged L1 architect amendments. L1 remains sole content writer; L2/L3 must not edit planning files. Conductor verifies planning changes against approved planning or logged L1 amendments; unexplained changes still escalate. No blanket `.opencode/program/**` ownership: `state.yaml` and reports are excluded. `state.yaml` remains conductor-owned on-disk execution truth and must not be overwritten from saved branch state; reports retain their existing L2 writer rule. Keep `.opencode/work/**` ignored. Gates, acceptance and checkpoints remain unchanged.
 
 ## Interfaces
 - Provides: Scaffolds for I-CONFIRMED-CLOUD, I-FROZEN-STOP, I-LOCAL-PREFERENCES, I-FEATURE-ACCESS; completed I-COVERAGE-REPORT tooling (ROADMAP).
