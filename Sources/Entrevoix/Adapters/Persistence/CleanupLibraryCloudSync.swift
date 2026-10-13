@@ -3,14 +3,6 @@ import EntrevoixCore
 import Foundation
 
 @MainActor
-protocol CleanupLibraryCloudStoring {
-    func bootstrap(localLibrary: CleanupLibrary, seedLocalLibrary: Bool) async throws -> CleanupLibrary
-    func fetchLibrary() async throws -> CleanupLibrary?
-    func saveLibrary(_ library: CleanupLibrary, replacing previousLibrary: CleanupLibrary?) async throws
-    func ensureSubscription(id: String) async throws
-}
-
-@MainActor
 final class CleanupLibraryCloudSync {
     nonisolated static let subscriptionID = "cleanup-library-v2-macos"
     var onRemoteLibrary: ((CleanupLibrary) -> Void)?
