@@ -1,0 +1,45 @@
+program: entrevoix-audit-remediation
+main_branch: main
+planning:
+  phase: 8
+  frozen: true
+wave: 1
+milestones:
+  M01:
+    status: merged
+    attempts: 2
+    max_attempts: 3
+    branch: ms/M01
+    started: 2026-10-13T22:24:18Z
+  M02:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M03:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M04:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M05:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M06:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M07:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M08:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M09:
+    status: pending
+    attempts: 0
+    max_attempts: 3
