@@ -4,14 +4,6 @@ import EntrevoixCore
 import Foundation
 
 @MainActor
-protocol DictationDictionaryCloudStoring {
-    func bootstrap(localTerms: [String], seedLocalTerms: Bool) async throws -> [String]
-    func fetchTerms() async throws -> [String]?
-    func saveTerms(_ terms: [String], replacing previousTerms: [String]?) async throws
-    func ensureSubscription(id: String) async throws
-}
-
-@MainActor
 final class DictationDictionaryCloudSync {
     nonisolated static let subscriptionID = "dictation-dictionary-v1-macos"
     var onRemoteTerms: (([String]) -> Void)?

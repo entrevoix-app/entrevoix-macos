@@ -165,6 +165,8 @@ public final class ConnectionTestCoordinator {
         }
     }
 
+    public func finish() {}
+
     public func finish(request: TranscriptionRequest) {
         guard state == .recording, let sessionID else { return }
         let duration = startedAt.map { now().timeIntervalSince($0) } ?? 0

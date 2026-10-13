@@ -140,6 +140,8 @@ public final class DictationCoordinator {
         state = .idle
     }
 
+    public func stopRecording() {}
+
     public func stopRecording(request: DictationRequest) {
         guard state == .recording else { return }
         recordingWatchdog?.cancel()

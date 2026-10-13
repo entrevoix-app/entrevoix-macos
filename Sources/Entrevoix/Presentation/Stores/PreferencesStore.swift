@@ -8,6 +8,7 @@ enum PreferencesPersistencePolicy: Sendable {
 }
 
 enum PreferencesPersistenceError: Error, Equatable {
+    case keychainReadFailed
     case keychainSaveFailed
 }
 
