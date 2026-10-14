@@ -50,8 +50,7 @@ final class ConnectionTestStore {
     }
 
     func finish() {
-        guard let request = providerStore.makeTranscriptionRequest() else { return }
-        coordinator.finish(request: request)
+        coordinator.finish()
     }
 
     func cancel() {

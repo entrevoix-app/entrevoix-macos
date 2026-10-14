@@ -131,8 +131,8 @@ final class DictationStore {
     }
 
     func stopRecording() {
-        guard state == .recording, let request = makeRequest() else { return }
-        coordinator.stopRecording(request: request)
+        guard state == .recording else { return }
+        coordinator.stopRecording()
     }
 
     func cancelRecording() {
