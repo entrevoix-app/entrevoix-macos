@@ -69,6 +69,7 @@ enum CompositionRoot {
     ) -> AppEnvironment {
         let audioInputDevices = CoreAudioInputDeviceCatalog()
         let logStore = AppLogStore()
+        let cloudSyncJournal = CloudSyncJournal(defaults: .standard, logger: logStore)
         let audioRecorder = AudioRecorder(logger: logStore)
         let recordingRetentionPreferences = UserDefaultsRecordingRetentionPreferencesStore()
         let recordingRetention = RecordingRetentionStore(preferencesStore: recordingRetentionPreferences)
@@ -147,8 +148,8 @@ enum CompositionRoot {
             permissions: permissions,
             audioInputDevices: audioInputDevices,
             updater: updater,
-            cleanupLibraryCloudSync: CleanupLibraryCloudSync(),
-            dictationDictionaryCloudSync: DictationDictionaryCloudSync(),
+            cleanupLibraryCloudSync: CleanupLibraryCloudSync(journal: cloudSyncJournal, logger: logStore),
+            dictationDictionaryCloudSync: DictationDictionaryCloudSync(journal: cloudSyncJournal, logger: logStore),
             logStore: logStore,
             now: Date.init
         ), initialPreferences: initialPreferences, initialPreferencesAreFresh: initialPreferencesAreFresh)

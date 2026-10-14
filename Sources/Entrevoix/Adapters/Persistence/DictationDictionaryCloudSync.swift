@@ -9,56 +9,107 @@ final class DictationDictionaryCloudSync {
     var onRemoteTerms: (([String]) -> Void)?
 
     private let store: any DictationDictionaryCloudStoring
-    private var lastTerms: [String]?
-    private var syncTask: Task<Void, Never>?
-    private var publishTask: Task<Void, Never>?
+    let journal: CloudSyncJournal
+    let logger: any LogWriting
+    private var worker: Task<Void, Never>?
+    private var queued = false
+    private var needsBootstrap = false
+    private var needsSubscription = false
 
-    init(store: any DictationDictionaryCloudStoring = CloudKitDictationDictionaryStore()) {
+    convenience init(store: any DictationDictionaryCloudStoring = CloudKitDictationDictionaryStore()) {
+        let logger = CloudSyncNullLogger()
+        self.init(store: store, journal: CloudSyncJournal(logger: logger), logger: logger)
+    }
+
+    init(store: any DictationDictionaryCloudStoring = CloudKitDictationDictionaryStore(),
+         journal: CloudSyncJournal, logger: any LogWriting) {
         self.store = store
+        self.journal = journal
+        self.logger = logger
     }
 
     deinit {
-        syncTask?.cancel()
-        publishTask?.cancel()
+        worker?.cancel()
     }
 
     func start(with localTerms: [String], seedLocalTerms: Bool) {
-        syncTask?.cancel()
-        let terms = AppPreferences.normalizedDictationDictionary(localTerms)
-        syncTask = Task { @MainActor [weak self, store] in
-            do {
-                try await store.ensureSubscription(id: Self.subscriptionID)
-                let remoteTerms = try await store.bootstrap(localTerms: terms, seedLocalTerms: seedLocalTerms)
-                guard !Task.isCancelled else { return }
-                self?.lastTerms = remoteTerms
-                self?.onRemoteTerms?(remoteTerms)
-            } catch { }
+        guard journal.prepareDictionary() else { return }
+        if journal.dictionary?.confirmed == nil, seedLocalTerms {
+            guard journal.recordDictionary(previous: journal.dictionary!.desired, desired: localTerms) else { return }
         }
+        needsBootstrap = true
+        needsSubscription = true
+        enqueue()
     }
 
     func publish(_ terms: [String]) {
-        publishTask?.cancel()
-        let normalizedTerms = AppPreferences.normalizedDictationDictionary(terms)
-        let previousTerms = lastTerms
-        publishTask = Task { @MainActor [weak self, store] in
-            do {
-                let replacement = if let previousTerms { previousTerms } else { try await store.fetchTerms() }
-                try await store.saveTerms(normalizedTerms, replacing: replacement)
-                guard !Task.isCancelled else { return }
-                self?.lastTerms = normalizedTerms
-            } catch { }
-        }
+        guard journal.prepareDictionary(),
+              journal.recordDictionary(previous: journal.dictionary!.desired, desired: terms) else { return }
+        enqueue()
     }
 
     func refresh() {
-        syncTask?.cancel()
-        syncTask = Task { @MainActor [weak self, store] in
-            do {
-                guard let terms = try await store.fetchTerms(), !Task.isCancelled else { return }
-                self?.lastTerms = terms
-                self?.onRemoteTerms?(terms)
-            } catch { }
+        guard journal.prepareDictionary() else { return }
+        enqueue()
+    }
+
+    private func enqueue() {
+        queued = true
+        guard worker == nil else { return }
+        worker = Task { @MainActor [weak self] in
+            await self?.run()
         }
+    }
+
+    private func run() async {
+        defer { worker = nil }
+        while queued, journal.isAvailable, !Task.isCancelled {
+            queued = false
+            if needsSubscription {
+                needsSubscription = false
+                do { try await store.ensureSubscription(id: Self.subscriptionID) }
+                catch { logger.log("Cloud sync subscription failed.") }
+            }
+            do {
+                var bootstrapped: [String]?
+                if needsBootstrap {
+                    needsBootstrap = false
+                    bootstrapped = try await store.bootstrap(localTerms: [], seedLocalTerms: false)
+                }
+                guard journal.isAvailable, !Task.isCancelled else { return }
+                let remote: [String]?
+                if let bootstrapped, let state = journal.dictionary, !hasPending(state) {
+                    remote = bootstrapped
+                } else {
+                    remote = try await store.fetchTerms()
+                }
+                guard journal.isAvailable, !Task.isCancelled, let state = journal.dictionary else { return }
+                var merged = AppPreferences.normalizedDictationDictionary(remote ?? [])
+                    .filter { !state.pendingDeletes.contains($0) && !state.pendingUpserts.contains($0) }
+                merged += state.pendingUpserts
+                if let order = state.order {
+                    merged = merged.filter { !order.contains($0) } + order.filter { merged.contains($0) }
+                }
+                let pending = hasPending(state)
+                if pending {
+                    guard journal.updateDictionaryDesired(merged, revision: state.revision) else { return }
+                } else {
+                    guard journal.acknowledgeDictionary(merged, revision: state.revision) else { return }
+                }
+                onRemoteTerms?(merged)
+                if pending {
+                    try await store.saveTerms(merged, replacing: remote)
+                    guard journal.isAvailable, !Task.isCancelled else { return }
+                    journal.acknowledgeDictionary(merged, revision: state.revision)
+                }
+            } catch {
+                logger.log("Cloud sync failed; pending changes retained.")
+            }
+        }
+    }
+
+    private func hasPending(_ state: CloudSyncJournal.DictionaryState) -> Bool {
+        !state.pendingUpserts.isEmpty || !state.pendingDeletes.isEmpty || state.order != nil
     }
 }
 

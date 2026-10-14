@@ -2,6 +2,46 @@ import XCTest
 @testable import Entrevoix
 
 final class DictationDictionaryCloudSyncTests: XCTestCase {
+    @MainActor func testM06R1() async throws { try await WorkerScenarios.r1(.dictionary) }
+    @MainActor func testM06R2() async throws { try await WorkerScenarios.r2(.dictionary) }
+    @MainActor func testM06R3() async throws { try await WorkerScenarios.r3(.dictionary) }
+    @MainActor func testM06R4() async throws { try await WorkerScenarios.r4(.dictionary) }
+    @MainActor func testA1() async throws { try await WorkerScenarios.a1(.dictionary) }
+    @MainActor func testA3() async throws { try await WorkerScenarios.a3(.dictionary) }
+    @MainActor func testA4() async throws { try await WorkerScenarios.a4(.dictionary) }
+    @MainActor func testFailuresRetainIntentAndEveryRetryReadsFreshRemoteWithSafeDiagnostic() async throws {
+        try await WorkerScenarios.a5(.dictionary) { f, retry in
+            switch retry {
+            case "startup": f.start(["2"])
+            case "refresh": f.refresh()
+            case "edit": f.publish((f.callbacks.last ?? ["2"]) + ["3"])
+            default: XCTFail("Unexpected retry fixture")
+            }
+        }
+    }
+    @MainActor func testA6() async throws { try await WorkerScenarios.a6(.dictionary) }
+    @MainActor func testA7() async throws { try await WorkerScenarios.a7(.dictionary) }
+    @MainActor func testA8() async throws { try await WorkerScenarios.a8(.dictionary) }
+    @MainActor func testA9() async throws {
+        let f = try WorkerFixture(.dictionary, confirmed: ["old", "keep"], remote: ["old", "remote", "keep"])
+        defer { f.cleanUp() }
+        let gate = WorkerGate()
+        f.store.saveGate = gate
+        f.publish([" new ", "keep", "new"])
+        await workerDrain()
+        XCTAssertTrue(gate.entered)
+        XCTAssertEqual(f.upserts, ["new"])
+        XCTAssertEqual(f.deletes, ["old"])
+        XCTAssertTrue(f.pending)
+        XCTAssertEqual(f.store.saves, [["remote", "new", "keep"]])
+        XCTAssertEqual(f.store.replacements, [["old", "remote", "keep"]])
+        gate.release()
+        await workerDrain()
+        XCTAssertFalse(f.pending)
+        XCTAssertEqual(f.desired, ["remote", "new", "keep"])
+    }
+    @MainActor func testF1Dictionary() async throws { try await WorkerScenarios.f1(.dictionary) }
+
     @MainActor
     func testAppliesTheRemoteTermsWhenTheyExist() async {
         let remoteTerms = ["Symfony", "CapRover"]
@@ -9,14 +49,15 @@ final class DictationDictionaryCloudSyncTests: XCTestCase {
         let sync = DictationDictionaryCloudSync(store: store)
         let expectation = expectation(description: "remote dictionary")
         sync.onRemoteTerms = { terms in
-            XCTAssertEqual(terms, remoteTerms)
+            XCTAssertEqual(terms, remoteTerms + ["Local"])
             expectation.fulfill()
         }
 
         sync.start(with: ["Local"], seedLocalTerms: true)
 
         await fulfillment(of: [expectation], timeout: 1)
-        XCTAssertTrue(store.savedTerms.isEmpty)
+        XCTAssertEqual(store.savedTerms, [remoteTerms + ["Local"]])
+        XCTAssertEqual(store.replacedTerms, [remoteTerms])
     }
 
     @MainActor
