@@ -2,6 +2,10 @@ import Foundation
 import EntrevoixCore
 
 public final class UserDefaultsPreferencesStore: PreferencesStoring {
+    private struct Header: Decodable {
+        let schemaVersion: Int?
+    }
+
     private let defaults: UserDefaults
     private let key = "entrevoix.preferences"
     private let recoveryURL: URL
@@ -31,6 +35,12 @@ public final class UserDefaultsPreferencesStore: PreferencesStoring {
             return .loaded(AppPreferences())
         }
 
+        if let header = try? decoder.decode(Header.self, from: data),
+           let schemaVersion = header.schemaVersion,
+           schemaVersion > AppPreferences.currentSchemaVersion {
+            return .incompatible(schemaVersion: schemaVersion)
+        }
+
         guard let value = try? decoder.decode(AppPreferences.self, from: data) else {
             saveRecoveryCopy(data)
             let recovered = AppPreferences()
@@ -38,9 +48,6 @@ public final class UserDefaultsPreferencesStore: PreferencesStoring {
             return .recovered(recovered)
         }
 
-        guard value.schemaVersion <= AppPreferences.currentSchemaVersion else {
-            return .incompatible(schemaVersion: value.schemaVersion)
-        }
         return .loaded(value)
     }
 

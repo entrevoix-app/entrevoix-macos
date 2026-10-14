@@ -37,6 +37,8 @@ final class PreferencesStore {
 
     private let preferencesStore: any PreferencesStoring
     private let keychain: any SecretStoring
+    private var secretsLoaded = false
+    private var pendingSecretEdits: [UUID: String] = [:]
     private var preferencesSaveTask: Task<Void, Never>?
     private var secretsSaveTask: Task<Void, Never>?
 
@@ -49,12 +51,8 @@ final class PreferencesStore {
         self.keychain = keychain
         preferences = initialPreferences
 
-        let ids = initialPreferences.providerCatalog.compactMap { $0.id.remoteID }
-        let legacyIDs = Array(initialPreferences.secretMigrationCopies.values)
-        providerSecrets = (try? keychain.read(profileIDs: ids + legacyIDs)) ?? [:]
-        for (newID, oldID) in initialPreferences.secretMigrationCopies where providerSecrets[newID] == nil {
-            providerSecrets[newID] = providerSecrets[oldID]
-        }
+        providerSecrets = [:]
+        _ = loadSecretsIfNeeded()
     }
 
     func update(
@@ -76,6 +74,7 @@ final class PreferencesStore {
 
     func setAPIKey(_ value: String, for identifier: ProviderIdentifier?, to policy: PreferencesPersistencePolicy = .debounced) {
         guard let id = identifier?.remoteID else { return }
+        pendingSecretEdits[id] = value
         providerSecrets[id] = value
         scheduleSecretsSave(policy: policy)
     }
@@ -83,11 +82,13 @@ final class PreferencesStore {
     /// Deletes the Keychain value before mutating the catalogue. The caller can
     /// safely leave its preferences untouched if the system rejects the write.
     func removeProviderSecret(_ id: UUID) -> Bool {
+        guard loadSecretsIfNeeded() else { return false }
         var next = providerSecrets
         next.removeValue(forKey: id)
         do {
             try keychain.save(next)
             providerSecrets = next
+            pendingSecretEdits.removeAll()
             persistenceError = nil
             return true
         } catch {
@@ -161,9 +162,30 @@ final class PreferencesStore {
         preferencesStore.save(value)
     }
 
+    private func loadSecretsIfNeeded() -> Bool {
+        guard !secretsLoaded else { return true }
+        let ids = preferences.providerCatalog.compactMap { $0.id.remoteID }
+        let legacyIDs = Array(preferences.secretMigrationCopies.values)
+        do {
+            var loaded = try keychain.read(profileIDs: ids + legacyIDs)
+            for (newID, oldID) in preferences.secretMigrationCopies where loaded[newID] == nil {
+                loaded[newID] = loaded[oldID]
+            }
+            loaded.merge(pendingSecretEdits) { _, edit in edit }
+            providerSecrets = loaded
+            secretsLoaded = true
+            return true
+        } catch {
+            persistenceError = .keychainReadFailed
+            return false
+        }
+    }
+
     private func persistSecrets() {
+        guard loadSecretsIfNeeded() else { return }
         do {
             try keychain.save(providerSecrets)
+            pendingSecretEdits.removeAll()
             persistenceError = nil
         } catch {
             persistenceError = .keychainSaveFailed
