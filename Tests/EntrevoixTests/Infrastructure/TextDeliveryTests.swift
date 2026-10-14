@@ -2,11 +2,269 @@ import AppKit
 import CoreGraphics
 import Foundation
 import Testing
+import XCTest
 @testable import Entrevoix
 
 @Suite("Text delivery Accessibility")
 @MainActor
 struct TextDeliveryTests {
+    @Test("both delivery entry points copy without pasting when focus is unknown")
+    func bothEntryPointsCopyWithoutFocus() async {
+        for compatibility in [false, true] {
+            let client = FakeAccessibilityClient()
+            let poster = RecordingPasteEventPoster()
+            let pasteboard = FakePasteboard(text: "old")
+            let sleep = ControlledSleep()
+            let delivery = TextDelivery(
+                resolver: FocusedTextElementResolver(client: client),
+                pasteEventPoster: poster,
+                pasteboard: pasteboard,
+                sleep: sleep.sleep
+            )
+
+            if compatibility {
+                let result: Void = delivery.copyAndPaste(" \n transcript \t ")
+                #expect(result == ())
+            } else {
+                #expect(delivery.deliver(" \n transcript \t ", mode: .paste)
+                    == .fallbackCopied(reason: "Focused text field unavailable"))
+            }
+            await Task.yield()
+
+            #expect(pasteboard.text == "transcript ")
+            #expect(client.replacedTexts == [])
+            #expect(poster.postCount == 0)
+            #expect(sleep.callCount == 0)
+            sleep.resume()
+            await sleep.waitUntilFinished()
+            #expect(pasteboard.text == "transcript ")
+        }
+
+        let client = FakeAccessibilityClient()
+        let poster = RecordingPasteEventPoster()
+        let pasteboard = FakePasteboard(text: "old")
+        let sleep = ControlledSleep()
+        let delivery = TextDelivery(
+            resolver: FocusedTextElementResolver(client: client),
+            pasteEventPoster: poster,
+            pasteboard: pasteboard,
+            sleep: sleep.sleep
+        )
+
+        #expect(delivery.deliver(" \n clipboard transcript \t ", mode: .clipboard) == .copied)
+        #expect(pasteboard.text == "clipboard transcript ")
+        #expect(poster.postCount == 0)
+        delivery.copy(" \n\t ")
+        #expect(pasteboard.text == "")
+    }
+
+    @Test("both delivery entry points respect missing Accessibility permission")
+    func bothEntryPointsCopyWithoutTrust() async {
+        for compatibility in [false, true] {
+            let client = FakeAccessibilityClient()
+            client.trusted = false
+            let poster = RecordingPasteEventPoster()
+            let pasteboard = FakePasteboard(text: "old")
+            let sleep = ControlledSleep()
+            let delivery = TextDelivery(
+                resolver: FocusedTextElementResolver(client: client),
+                pasteEventPoster: poster,
+                pasteboard: pasteboard,
+                sleep: sleep.sleep
+            )
+
+            if compatibility {
+                delivery.copyAndPaste("transcript")
+            } else {
+                #expect(delivery.deliver("transcript", mode: .paste)
+                    == .fallbackCopied(reason: "Accessibility permission missing"))
+            }
+            await Task.yield()
+
+            #expect(pasteboard.text == "transcript ")
+            #expect(client.replacedTexts == [])
+            #expect(poster.postCount == 0)
+            #expect(sleep.callCount == 0)
+        }
+    }
+
+    @Test("both delivery entry points protect secure fields")
+    func bothEntryPointsCopySecureField() async {
+        for compatibility in [false, true] {
+            let client = FakeAccessibilityClient()
+            client.focused = client.addNode(
+                role: "AXTextField", subrole: "AXSecureTextField", editable: true
+            )
+            client.settable = true
+            client.replacementSucceeds = true
+            let poster = RecordingPasteEventPoster()
+            let pasteboard = FakePasteboard(text: "old")
+            let sleep = ControlledSleep()
+            let delivery = TextDelivery(
+                resolver: FocusedTextElementResolver(client: client),
+                pasteEventPoster: poster,
+                pasteboard: pasteboard,
+                sleep: sleep.sleep
+            )
+
+            if compatibility {
+                delivery.copyAndPaste("transcript")
+            } else {
+                #expect(delivery.deliver("transcript", mode: .paste) == .secureFieldCopied)
+            }
+            await Task.yield()
+
+            #expect(pasteboard.text == "transcript ")
+            #expect(client.replacedTexts == [])
+            #expect(poster.postCount == 0)
+            #expect(sleep.callCount == 0)
+        }
+    }
+
+    @Test("both delivery entry points prefer native replacement without changing clipboard")
+    func bothEntryPointsInsertNativeField() {
+        for compatibility in [false, true] {
+            let client = FakeAccessibilityClient()
+            client.focused = client.addNode(role: "AXTextField", editable: true)
+            client.settable = true
+            client.replacementSucceeds = true
+            let poster = RecordingPasteEventPoster()
+            let pasteboard = FakePasteboard(text: "old")
+            let sleep = ControlledSleep()
+            let delivery = TextDelivery(
+                resolver: FocusedTextElementResolver(client: client),
+                pasteEventPoster: poster,
+                pasteboard: pasteboard,
+                sleep: sleep.sleep
+            )
+
+            if compatibility {
+                delivery.copyAndPaste(" \n native   transcript \t ")
+            } else {
+                #expect(delivery.deliver(" \n native   transcript \t ", mode: .paste) == .inserted)
+            }
+
+            #expect(client.replacedTexts == ["native   transcript "])
+            #expect(pasteboard.text == "old")
+            #expect(poster.postCount == 0)
+        }
+    }
+
+    @Test("both delivery entry points restore clipboard after known-field paste")
+    func bothEntryPointsRestoreKnownFieldPaste() async {
+        for native in [false, true] {
+            for compatibility in [false, true] {
+                let client = FakeAccessibilityClient()
+                client.focused = client.addNode(
+                    role: native ? "AXTextField" : "AXGroup", editable: true
+                )
+                client.settable = true
+                client.replacementSucceeds = false
+                let poster = RecordingPasteEventPoster()
+                let pasteboard = FakePasteboard(text: "old")
+                let sleep = ControlledSleep()
+                let delivery = TextDelivery(
+                    resolver: FocusedTextElementResolver(client: client),
+                    pasteEventPoster: poster,
+                    pasteboard: pasteboard,
+                    sleep: sleep.sleep
+                )
+
+                if compatibility {
+                    delivery.copyAndPaste("transcript")
+                    await sleep.waitForSleepAttempt()
+                } else {
+                    #expect(delivery.deliver("transcript", mode: .paste) == .inserted)
+                    await sleep.waitUntilSleeping()
+                }
+
+                #expect(poster.postCount == 1)
+                #expect(pasteboard.text == "transcript ")
+                #expect(client.replacedTexts == (native ? ["transcript "] : []))
+                #expect(sleep.callCount == 1)
+                sleep.resume()
+                await sleep.waitUntilFinished()
+                #expect(pasteboard.text == "old")
+            }
+        }
+
+        for compatibility in [false, true] {
+            let client = FakeAccessibilityClient()
+            client.focused = client.addNode(role: "AXGroup", editable: true)
+            let poster = RecordingPasteEventPoster(result: false)
+            let pasteboard = FakePasteboard(text: "old")
+            let sleep = ControlledSleep()
+            let delivery = TextDelivery(
+                resolver: FocusedTextElementResolver(client: client),
+                pasteEventPoster: poster,
+                pasteboard: pasteboard,
+                sleep: sleep.sleep
+            )
+
+            if compatibility {
+                delivery.copyAndPaste("transcript")
+            } else {
+                #expect(delivery.deliver("transcript", mode: .paste)
+                    == .fallbackCopied(reason: "paste event could not be posted"))
+            }
+            await Task.yield()
+
+            #expect(pasteboard.text == "transcript ")
+            #expect(poster.postCount == 1)
+            #expect(client.replacedTexts == [])
+            #expect(sleep.callCount == 0)
+        }
+    }
+
+    @Test("both delivery entry points preserve newer copy and unknown-focus fallback")
+    func bothEntryPointsPreserveNewClipboardContents() async {
+        for fallback in [false, true] {
+            for compatibility in [false, true] {
+                let client = FakeAccessibilityClient()
+                client.focused = client.addNode(role: "AXGroup", editable: true)
+                let poster = RecordingPasteEventPoster()
+                let pasteboard = FakePasteboard(text: "old")
+                let sleep = ControlledSleep()
+                let delivery = TextDelivery(
+                    resolver: FocusedTextElementResolver(client: client),
+                    pasteEventPoster: poster,
+                    pasteboard: pasteboard,
+                    sleep: sleep.sleep
+                )
+
+                if compatibility {
+                    delivery.copyAndPaste("transcript")
+                    await sleep.waitForSleepAttempt()
+                } else {
+                    #expect(delivery.deliver("transcript", mode: .paste) == .inserted)
+                    await sleep.waitUntilSleeping()
+                }
+                #expect(sleep.callCount == 1)
+
+                if fallback {
+                    client.focused = nil
+                    if compatibility {
+                        delivery.copyAndPaste("fallback")
+                    } else {
+                        #expect(delivery.deliver("fallback", mode: .paste)
+                            == .fallbackCopied(reason: "Focused text field unavailable"))
+                    }
+                } else {
+                    pasteboard.copy("new")
+                }
+                await Task.yield()
+
+                #expect(poster.postCount == 1)
+                #expect(sleep.callCount == 1)
+                #expect(client.replacedTexts == [])
+                #expect(pasteboard.text == (fallback ? "fallback " : "new"))
+                sleep.resume()
+                await sleep.waitUntilFinished()
+                #expect(pasteboard.text == (fallback ? "fallback " : "new"))
+            }
+        }
+    }
+
     @Test("inserts directly into a native AX text field")
     func insertsNativeTextField() {
         let client = FakeAccessibilityClient()
@@ -374,23 +632,45 @@ private final class FakePasteboard: PasteboardManaging {
 
 @MainActor
 private final class ControlledSleep {
-    private var continuation: CheckedContinuation<Void, Never>?
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    private(set) var callCount = 0
+    private var completedCallCount = 0
+    private let started = XCTestExpectation(description: "pasteboard restoration started")
 
     func sleep(_: Duration) async throws {
-        await withCheckedContinuation { continuation in
-            self.continuation = continuation
+        callCount += 1
+        if callCount == 1 {
+            started.fulfill()
         }
+        await withCheckedContinuation { continuation in
+            continuations.append(continuation)
+        }
+        completedCallCount += 1
     }
 
     func waitUntilSleeping() async {
-        while continuation == nil {
+        while continuations.isEmpty {
             await Task.yield()
         }
     }
 
+    func waitForSleepAttempt() async {
+        let result = await XCTWaiter.fulfillment(of: [started], timeout: 1)
+        #expect(result == .completed)
+    }
+
     func resume() {
-        continuation?.resume()
-        continuation = nil
+        let pending = continuations
+        continuations.removeAll()
+        for continuation in pending {
+            continuation.resume()
+        }
+    }
+
+    func waitUntilFinished() async {
+        while completedCallCount < callCount {
+            await Task.yield()
+        }
     }
 }
 

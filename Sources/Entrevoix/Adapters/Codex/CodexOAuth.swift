@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import Network
 import EntrevoixCore
+import EntrevoixOpenAIAdapters
 
 /// Constants for the undocumented ChatGPT Codex protocol. Keeping these in one
 /// adapter makes changes to the external protocol contained and reviewable.
@@ -55,11 +56,11 @@ private struct CodexTokenResponse: Decodable {
 }
 
 struct CodexOAuthTokenClient: Sendable {
-    private let session: URLSession
+    private let transport: any HTTPTransporting
     private let now: @Sendable () -> Date
 
-    init(session: URLSession = .ephemeralCodex, now: @escaping @Sendable () -> Date = Date.init) {
-        self.session = session
+    init(transport: any HTTPTransporting = SafeNetworkSession(), now: @escaping @Sendable () -> Date = Date.init) {
+        self.transport = transport
         self.now = now
     }
 
@@ -120,7 +121,7 @@ struct CodexOAuthTokenClient: Sendable {
             .joined(separator: "&")
             .data(using: .utf8)
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await transport.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw CodexAuthenticationError.malformedTokenResponse }
         guard (200..<300).contains(http.statusCode) else { throw failure(http.statusCode) }
         guard let token = try? JSONDecoder().decode(CodexTokenResponse.self, from: data) else {
@@ -156,8 +157,7 @@ final class CodexBrowserAuthenticator: CodexAuthenticating {
         let callback = try CodexLoopbackCallbackServer()
         let redirectURI = callback.redirectURI
         let url = tokenClient.authorizationURL(redirectURI: redirectURI, challenge: PKCE.challenge(for: verifier), state: state)
-        guard NSWorkspace.shared.open(url) else { throw CodexAuthenticationError.browserCouldNotOpen }
-        let code = try await callback.waitForCode(expectedState: state)
+        let code = try await callback.waitForCode(expectedState: state, openBrowser: { NSWorkspace.shared.open(url) })
         return try await tokenClient.exchange(code: code, redirectURI: redirectURI, verifier: verifier)
     }
 }
@@ -260,68 +260,243 @@ private struct JWTClaims {
     }
 }
 
-@MainActor
-private final class CodexLoopbackCallbackServer {
-    private let listener: NWListener
-    private var continuation: CheckedContinuation<String, any Error>?
-    private var timeoutTask: Task<Void, Never>?
+enum CodexCallbackHeaderResult {
+    case pending, rejected, complete(Data)
+}
 
-    init() throws {
-        do {
-            listener = try NWListener(using: .tcp, on: CodexProtocol.callbackPort)
-        } catch {
-            throw CodexAuthenticationError.callbackServerUnavailable
+struct CodexCallbackHeaders {
+    private var data = Data()
+
+    mutating func append(_ chunk: Data, eof: Bool) -> CodexCallbackHeaderResult {
+        let searchStart = max(0, data.count - 3)
+        data.append(chunk.prefix(max(0, 65_537 - data.count)))
+        if let terminator = data.range(of: Data("\r\n\r\n".utf8), in: searchStart..<data.count) {
+            guard terminator.upperBound <= 65_536 else { return .rejected }
+            return .complete(Data(data.prefix(terminator.upperBound)))
         }
+        return data.count > 65_536 || eof ? .rejected : .pending
+    }
+}
+
+enum CodexCallbackDecision {
+    case reject(Int), code(String), providerError
+}
+
+enum CodexCallbackParser {
+    static func parse(_ header: Data, expectedState: String) -> CodexCallbackDecision {
+        guard header.count <= 65_536, header.suffix(4) == Data("\r\n\r\n".utf8),
+              let text = String(data: header.dropLast(4), encoding: .utf8) else { return .reject(400) }
+        let lines = text.components(separatedBy: "\r\n")
+        let request = lines[0].components(separatedBy: " ")
+        guard request.count == 3, request[0] == "GET",
+              ["HTTP/1.0", "HTTP/1.1"].contains(request[2]) else { return .reject(400) }
+        let token = Set("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".utf8)
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":"), colon != line.startIndex,
+                  line[..<colon].utf8.allSatisfy({ token.contains($0) }),
+                  line[line.index(after: colon)...].unicodeScalars.allSatisfy({ $0.value == 9 || ($0.value >= 32 && $0.value != 127) })
+            else { return .reject(400) }
+        }
+        let target = request[1]
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@/?%".utf8)
+        guard target.hasPrefix("/"), !target.hasPrefix("//"),
+              target.utf8.allSatisfy({ allowed.contains($0) }),
+              target.removingPercentEncoding != nil else { return .reject(400) }
+        let parts = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts[0] == CodexProtocol.callbackPath else { return .reject(404) }
+        var items: [String: String] = [:]
+        if parts.count == 2 {
+            for pair in parts[1].split(separator: "&", omittingEmptySubsequences: false) {
+                let fields = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard let name = String(fields[0]).removingPercentEncoding, !name.isEmpty,
+                      let value = (fields.count == 2 ? String(fields[1]) : "").removingPercentEncoding,
+                      items[name] == nil else { return .reject(400) }
+                items[name] = value
+            }
+        }
+        guard let state = items["state"], !state.isEmpty, state == expectedState else { return .reject(400) }
+        if let error = items["error"] {
+            guard !error.isEmpty, items["code"] == nil else { return .reject(400) }
+            return .providerError
+        }
+        guard let code = items["code"], !code.isEmpty else { return .reject(400) }
+        return .code(code)
+    }
+}
+
+@MainActor
+protocol CodexCallbackListener {
+    func start(onReady: @escaping @MainActor () -> Void, onFailure: @escaping @MainActor () -> Void,
+               onConnection: @escaping @MainActor (any CodexCallbackConnection) -> Void)
+    func cancel()
+}
+
+@MainActor
+protocol CodexCallbackConnection {
+    func receive() async throws -> Data?
+    func send(_ response: Data) async throws
+    func cancel()
+}
+
+@MainActor
+private final class NetworkCodexCallbackListener: CodexCallbackListener {
+    private let listener: NWListener
+
+    init(parameters: NWParameters, port: NWEndpoint.Port) throws {
+        listener = try NWListener(using: parameters, on: port)
     }
 
     deinit { listener.cancel() }
+
+    func start(onReady: @escaping @MainActor () -> Void, onFailure: @escaping @MainActor () -> Void,
+               onConnection: @escaping @MainActor (any CodexCallbackConnection) -> Void) {
+        listener.stateUpdateHandler = { state in
+            Task { @MainActor in
+                switch state {
+                case .ready: onReady()
+                case .failed: onFailure()
+                default: break
+                }
+            }
+        }
+        listener.newConnectionHandler = { connection in
+            Task { @MainActor in
+                connection.start(queue: .main)
+                onConnection(NetworkCodexCallbackConnection(connection))
+            }
+        }
+        listener.start(queue: .main)
+    }
+
+    func cancel() { listener.cancel() }
+}
+
+@MainActor
+private final class NetworkCodexCallbackConnection: CodexCallbackConnection {
+    private let connection: NWConnection
+    private var eof = false
+
+    init(_ connection: NWConnection) { self.connection = connection }
+
+    func receive() async throws -> Data? {
+        if eof { return nil }
+        let (data, complete): (Data?, Bool) = try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, complete, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: (data, complete)) }
+            }
+        }
+        eof = complete
+        return data ?? (complete ? nil : Data())
+    }
+
+    func send(_ response: Data) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            connection.send(content: response, completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            })
+        }
+    }
+
+    func cancel() { connection.cancel() }
+}
+
+@MainActor
+final class CodexLoopbackCallbackServer {
+    private let listener: any CodexCallbackListener
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private var continuation: CheckedContinuation<String, any Error>?
+    private var timeoutTask: Task<Void, Never>?
+    private var connections: [UUID: any CodexCallbackConnection] = [:]
+    private var connectionTasks: [UUID: Task<Void, Never>] = [:]
+    private var started = false
+    private var opened = false
+    private var accepted = false
+
+    init(makeListener: @escaping @MainActor (NWParameters, NWEndpoint.Port) throws -> any CodexCallbackListener = {
+        try NetworkCodexCallbackListener(parameters: $0, port: $1)
+    }, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: CodexProtocol.callbackPort)
+        do { listener = try makeListener(parameters, CodexProtocol.callbackPort) }
+        catch { throw CodexAuthenticationError.callbackServerUnavailable }
+        self.sleep = sleep
+    }
 
     var redirectURI: URL {
         URL(string: "http://localhost:\(CodexProtocol.callbackPort.rawValue)\(CodexProtocol.callbackPath)")!
     }
 
-    func waitForCode(expectedState: String) async throws -> String {
-        try Task.checkCancellation()
-        listener.newConnectionHandler = { [weak self] connection in
-            guard let self else { connection.cancel(); return }
-            connection.start(queue: .main)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [self] data, _, _, _ in
-                Task { @MainActor in self.handle(data: data, connection: connection, expectedState: expectedState) }
-            }
-        }
-        listener.start(queue: .main)
+    func waitForCode(expectedState: String, openBrowser: @escaping @MainActor () -> Bool) async throws -> String {
+        guard !started else { throw CodexAuthenticationError.callbackServerUnavailable }
+        started = true
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
-                timeoutTask = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(300)) } catch { return }
+                guard !Task.isCancelled else { finish(.failure(CancellationError())); return }
+                timeoutTask = Task { [weak self, sleep] in
+                    do { try await sleep(.seconds(300)); try Task.checkCancellation() } catch { return }
                     self?.finish(.failure(CodexAuthenticationError.callbackTimedOut))
                 }
+                listener.start(onReady: { [weak self] in
+                    guard let self, self.continuation != nil, !self.opened else { return }
+                    self.opened = true
+                    if !openBrowser() { self.finish(.failure(CodexAuthenticationError.browserCouldNotOpen)) }
+                }, onFailure: { [weak self] in
+                    self?.finish(.failure(CodexAuthenticationError.callbackServerUnavailable))
+                }, onConnection: { [weak self] connection in
+                    guard let self, self.continuation != nil, !self.accepted else { connection.cancel(); return }
+                    let id = UUID()
+                    self.connections[id] = connection
+                    self.connectionTasks[id] = Task { await self.handle(connection, id: id, expectedState: expectedState) }
+                })
             }
         } onCancel: { [weak self] in
             Task { @MainActor in self?.finish(.failure(CancellationError())) }
         }
     }
 
-    private func handle(data: Data?, connection: NWConnection, expectedState: String) {
-        defer { connection.cancel() }
-        guard let data, let request = String(data: data, encoding: .utf8), let target = request.split(separator: "\n").first?.split(separator: " ").dropFirst().first,
-              let url = URLComponents(string: "http://localhost\(target)") else {
-            finish(.failure(CodexAuthenticationError.callbackRejected)); return
+    private func handle(_ connection: any CodexCallbackConnection, id: UUID, expectedState: String) async {
+        defer { close(id) }
+        var headers = CodexCallbackHeaders()
+        var decision: CodexCallbackDecision = .reject(400)
+        do {
+            receive: while continuation != nil && !Task.isCancelled {
+                let chunk = try await connection.receive()
+                switch headers.append(chunk ?? Data(), eof: chunk == nil) {
+                case .pending: continue
+                case .rejected: break receive
+                case .complete(let header):
+                    decision = CodexCallbackParser.parse(header, expectedState: expectedState)
+                    break receive
+                }
+            }
+        } catch { decision = .reject(400) }
+        guard continuation != nil, !Task.isCancelled else { return }
+        var outcome: Result<String, any Error>?
+        let status: Int
+        switch decision {
+        case .reject(let value): status = value
+        case .code(let code): status = 200; outcome = .success(code)
+        case .providerError: status = 400; outcome = .failure(CodexAuthenticationError.callbackRejected)
         }
-        let items = Dictionary(uniqueKeysWithValues: (url.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-        guard url.path == CodexProtocol.callbackPath, items["state"] == expectedState, let code = items["code"], !code.isEmpty else {
-            respond(connection, status: 400, message: "Authorization failed.")
-            finish(.failure(CodexAuthenticationError.callbackRejected)); return
+        if outcome != nil {
+            guard !accepted else { return }
+            accepted = true
         }
-        respond(connection, status: 200, message: "You can return to Entrevoix.")
-        finish(.success(code))
+        let message = status == 200 ? "You can return to Entrevoix." : "Authorization failed."
+        let body = "<html><body><p>\(message)</p></body></html>"
+        let reason = status == 200 ? "OK" : (status == 404 ? "Not Found" : "Bad Request")
+        let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        do { try await connection.send(Data(response.utf8)) } catch { /* Response failure does not change the accepted OAuth outcome. */ }
+        close(id)
+        if let outcome { finish(outcome) }
     }
 
-    private func respond(_ connection: NWConnection, status: Int, message: String) {
-        let body = "<html><body><p>\(message)</p></body></html>"
-        let response = "HTTP/1.1 \(status) OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        connection.send(content: response.data(using: .utf8), completion: .contentProcessed { _ in })
+    private func close(_ id: UUID) {
+        connections.removeValue(forKey: id)?.cancel()
+        connectionTasks.removeValue(forKey: id)?.cancel()
     }
 
     private func finish(_ result: Result<String, any Error>) {
@@ -329,58 +504,8 @@ private final class CodexLoopbackCallbackServer {
         self.continuation = nil
         timeoutTask?.cancel(); timeoutTask = nil
         listener.cancel()
+        for id in Array(connections.keys) { close(id) }
         continuation.resume(with: result)
-    }
-}
-
-private extension URLSession {
-    static let ephemeralCodex: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        return URLSession(
-            configuration: configuration,
-            delegate: CodexSameOriginRedirectDelegate(),
-            delegateQueue: nil
-        )
-    }()
-}
-
-private final class CodexSameOriginRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        guard
-            let originalURL = task.originalRequest?.url,
-            let redirectedURL = request.url,
-            CodexSameOriginPolicy.allowsRedirect(from: originalURL, to: redirectedURL)
-        else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
-    }
-}
-
-private enum CodexSameOriginPolicy {
-    static func allowsRedirect(from lhs: URL, to rhs: URL) -> Bool {
-        lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
-            && lhs.host?.lowercased() == rhs.host?.lowercased()
-            && effectivePort(for: lhs) == effectivePort(for: rhs)
-    }
-
-    private static func effectivePort(for url: URL) -> Int? {
-        if let port = url.port { return port }
-        switch url.scheme?.lowercased() {
-        case "https": return 443
-        case "http": return 80
-        default: return nil
-        }
     }
 }
 
