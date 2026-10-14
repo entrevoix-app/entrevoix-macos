@@ -71,10 +71,18 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
     private static let orderKey = "order"
     private static let tombstoneKey = "tombstone"
 
-    private let database: CKDatabase
+    private let database: CKDatabase?
+    private let access: CloudKitRecordAccess
 
-    init() { database = CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase }
-    init(database: CKDatabase) { self.database = database }
+    convenience init() { self.init(database: CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase) }
+    init(database: CKDatabase) {
+        self.database = database
+        access = CloudKitRecordAccess(database: database)
+    }
+    init(access: CloudKitRecordAccess) {
+        database = nil
+        self.access = access
+    }
 
     func bootstrap(localTerms: [String], seedLocalTerms: Bool) async throws -> [String] {
         if let terms = try await fetchTerms() { return terms }
@@ -84,15 +92,24 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
     }
 
     func fetchTerms() async throws -> [String]? {
-        let (results, _) = try await database.records(matching: CKQuery(recordType: Self.recordType, predicate: NSPredicate(value: true)))
+        try Task.checkCancellation()
+        var page = try await access.query(CKQuery(recordType: Self.recordType, predicate: NSPredicate(value: true)))
+        try Task.checkCancellation()
         var marker = false
         var terms = [(Int, String)]()
-        for (_, result) in results {
-            let record = try result.get()
-            if record.recordID.recordName == Self.markerRecordName { marker = true; continue }
-            guard (record[Self.tombstoneKey] as? NSNumber)?.boolValue != true,
-                  let payload = record[Self.payloadKey] as? Data else { continue }
-            terms.append((record[Self.orderKey] as? Int ?? .max, try JSONDecoder().decode(String.self, from: payload)))
+        while true {
+            for (_, result) in page.results {
+                let record = try result.get()
+                if record.recordID.recordName == Self.markerRecordName { marker = true; continue }
+                if (record[Self.tombstoneKey] as? NSNumber)?.boolValue == true { continue }
+                guard let payload = record[Self.payloadKey] as? Data,
+                      let term = try? JSONDecoder().decode(String.self, from: payload) else { throw CloudKitRecordAccessError.invalidRecord }
+                terms.append((record[Self.orderKey] as? Int ?? .max, term))
+            }
+            guard let next = page.next else { break }
+            try Task.checkCancellation()
+            page = try await next()
+            try Task.checkCancellation()
         }
         guard marker else { return nil }
         return AppPreferences.normalizedDictationDictionary(
@@ -111,10 +128,11 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
         for term in Set(previousTerms).subtracting(normalizedTerms) {
             records.append(tombstoneRecord(term))
         }
-        _ = try await database.modifyRecords(saving: records, deleting: [], savePolicy: .allKeys, atomically: false)
+        try await access.save(records)
     }
 
     func ensureSubscription(id: String) async throws {
+        guard let database else { throw CKError(.internalError) }
         do {
             _ = try await database.subscription(for: CKSubscription.ID(id))
             return
