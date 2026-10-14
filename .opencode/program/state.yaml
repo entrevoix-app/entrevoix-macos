@@ -47,9 +47,11 @@ milestones:
     started: 2026-10-14T17:29:07Z
     reason: 'D009 verification-only recovery: reconcile logged L1 tracking and reverify completed attempt 3; no redispatch or attempt increment'
   M07:
-    status: pending
-    attempts: 0
+    status: merged
+    attempts: 1
     max_attempts: 3
+    branch: ms/M07
+    started: 2026-10-14T17:52:43Z
   M08:
     status: pending
     attempts: 0
