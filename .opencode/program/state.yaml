@@ -3,10 +3,11 @@ main_branch: main
 planning:
   phase: 8
   frozen: true
-wave: 2
+wave: 3
 checkpoints:
   H01: approved
   H02: approved
+  H03: approved
 milestones:
   M01:
     status: merged
@@ -39,9 +40,12 @@ milestones:
     branch: ms/M05
     started: 2026-10-14T10:15:44Z
   M06:
-    status: pending
-    attempts: 0
+    status: merged
+    attempts: 3
     max_attempts: 3
+    branch: ms/M06
+    started: 2026-10-14T17:29:07Z
+    reason: 'D009 verification-only recovery: reconcile logged L1 tracking and reverify completed attempt 3; no redispatch or attempt increment'
   M07:
     status: pending
     attempts: 0
