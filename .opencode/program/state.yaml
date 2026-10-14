@@ -33,9 +33,11 @@ milestones:
     branch: ms/M04
     started: 2026-10-14T09:24:39Z
   M05:
-    status: pending
-    attempts: 0
+    status: merged
+    attempts: 1
     max_attempts: 3
+    branch: ms/M05
+    started: 2026-10-14T10:15:44Z
   M06:
     status: pending
     attempts: 0
