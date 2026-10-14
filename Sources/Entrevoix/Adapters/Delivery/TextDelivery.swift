@@ -38,8 +38,7 @@ final class TextDelivery: TextDelivering {
     }
 
     func copyAndPaste(_ text: String) {
-        copy(text)
-        _ = pasteEventPoster.postPaste()
+        _ = deliver(text, mode: .paste)
     }
 
     func deliver(_ text: String, mode: OutputMode) -> TextDeliveryResult {
@@ -53,14 +52,16 @@ final class TextDelivery: TextDelivering {
             return .fallbackCopied(reason: "Accessibility permission missing")
         }
 
-        let focusedTextElement = resolver.resolve()
-        if let focusedTextElement, focusedTextElement.isSecure {
+        guard let focusedTextElement = resolver.resolve() else {
+            copy(text)
+            return .fallbackCopied(reason: "Focused text field unavailable")
+        }
+        if focusedTextElement.isSecure {
             copy(text)
             return .secureFieldCopied
         }
 
-        if let focusedTextElement,
-           focusedTextElement.isEditable,
+        if focusedTextElement.isEditable,
            !focusedTextElement.isWebEditor,
            resolver.client.replaceSelectedText(prepareForDelivery(text), in: focusedTextElement.element) {
             return .inserted
