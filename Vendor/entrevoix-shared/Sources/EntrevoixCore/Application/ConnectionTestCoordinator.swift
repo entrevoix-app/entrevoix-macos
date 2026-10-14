@@ -105,6 +105,7 @@ public final class ConnectionTestCoordinator {
             let issues = request.configuration.validationIssues(apiKey: request.apiKey)
             guard issues.isEmpty else {
                 state = .failed(.invalidConfiguration(issues))
+                guard sessionID == nil else { return }
                 onEvent?(.failed)
                 return
             }
@@ -114,35 +115,32 @@ public final class ConnectionTestCoordinator {
             sessionLease = lease
         }
         let sessionID = UUID()
+        let lease = sessionLease
         self.sessionID = sessionID
         activeRequest = request
         self.trimLeadingAndTrailingSilence = trimLeadingAndTrailingSilence
         self.reduceLongInternalPauses = reduceLongInternalPauses
         state = .requestingPermission
+        guard self.sessionID == sessionID else { return }
         task?.cancel()
         task = Task { [weak self] in
             guard let self else { return }
+            guard self.sessionID == sessionID else { return }
             do {
                 if let request { try await self.transcriber.preflight(request: request) }
             } catch is CancellationError {
                 return
             } catch {
                 guard self.sessionID == sessionID else { return }
-                self.sessionID = nil
-                self.releaseSessionLease()
-                self.state = .failed(.transcriptionFailed(message: userFacingMessage(for: error)))
                 self.logger.log("Error: connection test preflight: \(safeLogMessage(for: error))")
-                self.onEvent?(.failed)
+                self.finishSession(sessionID, lease: lease, state: .failed(.transcriptionFailed(message: userFacingMessage(for: error))), event: .failed)
                 return
             }
             guard self.sessionID == sessionID else { return }
             guard await self.microphonePermission.requestMicrophonePermission() else {
                 guard self.sessionID == sessionID else { return }
-                self.sessionID = nil
-                self.releaseSessionLease()
-                self.state = .failed(.microphonePermissionDenied)
                 self.logger.log("Error: connection test: Microphone access was denied. Allow Entrevoix in System Settings.")
-                self.onEvent?(.failed)
+                self.finishSession(sessionID, lease: lease, state: .failed(.microphonePermissionDenied), event: .failed)
                 return
             }
             guard self.sessionID == sessionID else { return }
@@ -153,53 +151,66 @@ public final class ConnectionTestCoordinator {
                 }
                 self.startedAt = self.now()
                 self.state = .recording
+                guard self.sessionID == sessionID else { return }
                 self.logger.log("Connection test recording started")
                 self.onEvent?(.recordingStarted)
             } catch {
-                self.sessionID = nil
-                self.releaseSessionLease()
-                self.state = .failed(.recordingFailed(message: userFacingMessage(for: error)))
                 self.logger.log("Error: connection test: \(safeLogMessage(for: error))")
-                self.onEvent?(.failed)
+                self.finishSession(sessionID, lease: lease, state: .failed(.recordingFailed(message: userFacingMessage(for: error))), event: .failed)
             }
         }
     }
 
-    public func finish() {}
+    public func finish() {
+        finish(suppliedRequest: nil)
+    }
 
     public func finish(request: TranscriptionRequest) {
+        finish(suppliedRequest: request)
+    }
+
+    private func finish(suppliedRequest: TranscriptionRequest?) {
         guard state == .recording, let sessionID else { return }
+        let lease = sessionLease
+        guard let request = activeRequest ?? suppliedRequest else {
+            audioRecorder.cancel()
+            finishSession(sessionID, lease: lease, state: .failed(.invalidConfiguration([.missingCapability])), event: .failed)
+            return
+        }
+        let trimLeadingAndTrailingSilence = self.trimLeadingAndTrailingSilence
+        let reduceLongInternalPauses = self.reduceLongInternalPauses
         let duration = startedAt.map { now().timeIntervalSince($0) } ?? 0
         startedAt = nil
         guard duration >= DictationTiming.minimumRecordingDuration, let audioURL = audioRecorder.stop() else {
             audioRecorder.cancel()
-            self.sessionID = nil
-            state = .failed(.insufficientAudio)
-            onEvent?(.failed)
-            releaseSessionLease()
+            finishSession(sessionID, lease: lease, state: .failed(.insufficientAudio), event: .failed)
             return
         }
-        let request = activeRequest ?? request
+        var captureTransferred = false
+        defer { if !captureTransferred { audioRecorder.deleteCapture(at: audioURL) } }
         state = .testing
+        guard self.sessionID == sessionID else { return }
         logger.log("Connection test recording ended")
         onEvent?(.recordingStopped)
+        guard self.sessionID == sessionID else { return }
         task?.cancel()
+        captureTransferred = true
         task = Task { [weak self] in
             guard let self else { return }
             var captureURL = audioURL
             defer {
                 self.audioRecorder.deleteCapture(at: captureURL)
-                if self.sessionID == sessionID { self.sessionID = nil }
-                self.releaseSessionLease()
-                self.activeRequest = nil
+                if captureURL != audioURL { self.audioRecorder.deleteCapture(at: audioURL) }
+                self.finishSession(sessionID, lease: lease)
             }
             do {
-                if self.trimLeadingAndTrailingSilence || self.reduceLongInternalPauses {
+                guard self.sessionID == sessionID else { return }
+                if trimLeadingAndTrailingSilence || reduceLongInternalPauses {
                     switch await self.audioCaptureTrimmer.processCapture(
                         in: captureURL,
                         language: request.language,
-                        removeEdgeSilence: self.trimLeadingAndTrailingSilence,
-                        reduceInternalPauses: self.reduceLongInternalPauses
+                        removeEdgeSilence: trimLeadingAndTrailingSilence,
+                        reduceInternalPauses: reduceLongInternalPauses
                     ) {
                     case .unchanged:
                         break
@@ -207,30 +218,25 @@ public final class ConnectionTestCoordinator {
                         captureURL = trimmedURL
                     case .noSpeechDetected:
                         guard self.sessionID == sessionID else { return }
-                        self.sessionID = nil
-                        self.state = .failed(.noSpeechDetected)
-                        self.onEvent?(.failed)
+                        self.finishSession(sessionID, lease: lease, state: .failed(.noSpeechDetected), event: .failed)
                         return
                     }
                 }
+                guard self.sessionID == sessionID else { return }
                 try Task.checkCancellation()
                 let host = request.configuration.endpointURL?.host ?? "configured endpoint"
                 self.logger.log("Testing STT connection with \(host)")
                 let text = try await self.transcriber.transcribe(audioURL: captureURL, request: request)
                 guard self.sessionID == sessionID else { return }
-                self.state = .succeeded(characterCount: text.count)
                 self.logger.log("STT connection test succeeded (\(text.count) chars)")
-                self.onEvent?(.succeeded)
+                self.finishSession(sessionID, lease: lease, state: .succeeded(characterCount: text.count), event: .succeeded)
             } catch is CancellationError {
                 guard self.sessionID == sessionID else { return }
-                self.sessionID = nil
-                self.state = .idle
+                self.finishSession(sessionID, lease: lease, state: .idle)
             } catch {
                 guard self.sessionID == sessionID else { return }
-                self.sessionID = nil
-                self.state = .failed(.transcriptionFailed(message: userFacingMessage(for: error)))
                 self.logger.log("Error: connection test: \(safeLogMessage(for: error))")
-                self.onEvent?(.failed)
+                self.finishSession(sessionID, lease: lease, state: .failed(.transcriptionFailed(message: userFacingMessage(for: error))), event: .failed)
             }
         }
     }
@@ -242,13 +248,31 @@ public final class ConnectionTestCoordinator {
         startedAt = nil
         activeRequest = nil
         audioRecorder.cancel()
+        releaseSessionLease(sessionLease)
         state = .idle
-        releaseSessionLease()
     }
 
-    private func releaseSessionLease() {
-        guard let sessionLease else { return }
-        sessionArbiter?.release(sessionLease)
-        self.sessionLease = nil
+    private func finishSession(
+        _ sessionID: UUID,
+        lease: SessionLease?,
+        state terminalState: ConnectionTestState? = nil,
+        event: ConnectionTestEvent? = nil
+    ) {
+        guard self.sessionID == sessionID else { return }
+        if let terminalState {
+            state = terminalState
+            guard self.sessionID == sessionID else { return }
+        }
+        self.sessionID = nil
+        task = nil
+        startedAt = nil
+        activeRequest = nil
+        releaseSessionLease(lease)
+        if let event { onEvent?(event) }
+    }
+
+    private func releaseSessionLease(_ lease: SessionLease?) {
+        if let lease { sessionArbiter?.release(lease) }
+        if sessionLease == lease { sessionLease = nil }
     }
 }

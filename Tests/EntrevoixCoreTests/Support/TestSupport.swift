@@ -14,6 +14,7 @@ final class RecorderSpy: AudioRecording {
     var startError: (any Error)?
     var startResult: AudioInputStartResult = .requestedInput
     var stopURL: URL?
+    var recordingURL: URL?
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var cancelCount = 0
@@ -30,10 +31,15 @@ final class RecorderSpy: AudioRecording {
 
     func stop() -> URL? {
         stopCount += 1
+        recordingURL = nil
         return stopURL
     }
 
-    func cancel() { cancelCount += 1 }
+    func cancel() {
+        cancelCount += 1
+        if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
+        recordingURL = nil
+    }
     func deleteLastCapture() {
         deleteCount += 1
         stopURL = nil
@@ -106,6 +112,7 @@ final class PermissionSpy: MicrophonePermissionRequesting {
 @MainActor
 final class PendingPermissionProvider: MicrophonePermissionRequesting {
     private var continuation: CheckedContinuation<Bool, Never>?
+    var isPending: Bool { continuation != nil }
 
     func requestMicrophonePermission() async -> Bool {
         await withCheckedContinuation { continuation = $0 }
@@ -165,8 +172,9 @@ actor TranscriberSpy: SpeechTranscribing {
 }
 
 actor ControlledTranscriber: SpeechTranscribing {
-    private var continuation: CheckedContinuation<String, Never>?
+    private var continuation: CheckedContinuation<String, any Error>?
     private(set) var callCount = 0
+    private(set) var calls: [TranscriberSpy.Call] = []
 
     func transcribe(
         audioURL: URL,
@@ -176,11 +184,32 @@ actor ControlledTranscriber: SpeechTranscribing {
         language: String?
     ) async throws -> String {
         callCount += 1
-        return await withCheckedContinuation { continuation = $0 }
+        calls.append(.init(audioURL: audioURL, configuration: configuration, apiKey: apiKey, prompt: prompt, language: language))
+        return try await withCheckedThrowingContinuation { continuation = $0 }
     }
 
     func succeed(with text: String) {
         continuation?.resume(returning: text)
+        continuation = nil
+    }
+
+    func fail(with error: any Error = StubError.failure) {
+        continuation?.resume(throwing: error)
+        continuation = nil
+    }
+}
+
+actor ControlledCaptureTrimmer: AudioCaptureTrimming {
+    private var continuation: CheckedContinuation<AudioCaptureTrimResult, Never>?
+    private(set) var calls: [AudioCaptureTrimmerSpy.Call] = []
+
+    func processCapture(in audioURL: URL, language: String?, removeEdgeSilence: Bool, reduceInternalPauses: Bool) async -> AudioCaptureTrimResult {
+        calls.append(.init(audioURL: audioURL, language: language, removeEdgeSilence: removeEdgeSilence, reduceInternalPauses: reduceInternalPauses))
+        return await withCheckedContinuation { continuation = $0 }
+    }
+
+    func resolve(_ result: AudioCaptureTrimResult) {
+        continuation?.resume(returning: result)
         continuation = nil
     }
 }
@@ -287,6 +316,42 @@ final class DeliverySpy: TextDelivering {
 final class MutableDate {
     var value = Date(timeIntervalSince1970: 1_000)
     func advance(by interval: TimeInterval) { value.addTimeInterval(interval) }
+}
+
+actor SuspendedTestClock {
+    private var pending: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    private var deadlines: [UUID: Duration] = [:]
+    private var elapsed: Duration = .zero
+    var pendingCount: Int { pending.count }
+
+    func sleep(for duration: Duration = .seconds(600)) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled { continuation.resume(throwing: CancellationError()) }
+                else {
+                    pending[id] = continuation
+                    deadlines[id] = elapsed + duration
+                }
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
+    }
+
+    private func cancel(_ id: UUID) {
+        deadlines.removeValue(forKey: id)
+        pending.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+
+    func advance(by duration: Duration) {
+        elapsed += duration
+        let ready = deadlines.filter { $0.value <= elapsed }.map(\.key)
+        for id in ready {
+            deadlines.removeValue(forKey: id)
+            pending.removeValue(forKey: id)?.resume()
+        }
+    }
 }
 
 @MainActor
