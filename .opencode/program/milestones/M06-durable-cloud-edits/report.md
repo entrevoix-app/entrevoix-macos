@@ -1,59 +1,60 @@
-# M06 — durable-cloud-edits — attempt 2
+# M06 — durable-cloud-edits — attempt 3
 
 ## Status
-blocked
+done
 
 ## Delivered
-- A1 ✅ Reconstructed serialized merge workers; current pending upserts/deletes override stale remote, unrelated items retained. Fresh task2 35 tests PASS; final R1 cases PASS across dictionary/prompts/workflows. F1 callback-added deletion reproduced before FIX; five F1/F2 regressions PASS after FIX/re-review.
-- A2 ⚠ Wrapper old-save/newer-revision, serialization, partial/missing-record write/retry assertions PASS. Additional lifecycle R5 remains unaccepted: fixture selects different prompt after callback reorder; no production defect established.
-- A3 ✅ Separate version-1 durable journal reconstructed; rename/delete/order/restart and unknown-baseline/default adoption assertions PASS. Final CloudSyncJournalTests 8/8 PASS; R3 wrapper cases PASS.
-- A4 ✅ Atomic journal→one immediate preference snapshot→worker wiring and explicit remote origin implemented; original six lifecycle tests PASS before task4. Selection/provider/secret preservation assertions PASS. Additional R5 fixture blocked, not claimed green.
-- A5 ✅ Future/corrupt bytes preserved, serialization disabled flag durable, cloud replacement/write inert while local editing retained; generic diagnostics tested. Frozen journal keys/fields/version, preference/cloud schemas unchanged.
-- A6 ❌ Subscription-read independence covered by existing tests; added combined failure/retry R4 has invalid literal diagnostic oracle. LocalizationTests 12/12 PASS, shared tests PASS; root/scoped tests FAIL, coverage aborts before threshold results.
+- A1 ✅ Pending local upsert/delete wins stale refresh and same-item conflict; unrelated remote retained. Fresh wrapper suites 19/17 PASS; R1 three identities PASS; protected F1 dictionary/prompts/workflows PASS.
+- A2 ✅ Serialized workers, stale-save revision guard, partial/missing-record failure retention and fresh-read retry verified. R2 eighteen cases and R5 three same-item cases PASS; exact newest remote, two-save counts and pending clearance preserved.
+- A3 ✅ Separate version-1 journal preserves add/edit/delete/order/rename across restart; unknown baseline/default adoption retained. Fresh journal inventory/execution 8/8 PASS; R3 four cases and protected F2 prompt/workflow migration retries PASS.
+- A4 ✅ Journal-before-one-preference-commit wiring, remote origin, active-selection normalization and provider/secret preservation verified. Original six lifecycle tests freshly PASS; R5 stable original UUID, literal second edit and exact reconstructed pending state PASS.
+- A5 ✅ Corrupt/future bytes preserved; unavailable journal disables cloud apply/write while retaining local edits; serialization-disabled flag survives restart. Generic diagnostics exclude private payloads. Journal keys/fields/version and preference/cloud schemas unchanged; no production changes in attempt3.
+- A6 ✅ Failed subscription does not block read/retry; R4 three identities require independent fixed subscription and failure/pending diagnostics plus private-payload exclusion. Localization12 PASS; full root/shared tests, unchanged coverage and architecture freshly PASS. No new UI strings.
 
 ## Gate
-Fresh final c-gate, amended commands run in order; no historical PASS reused.
+Final independent `c-gate` session `ses_ec47b2fdeffeuGjbz6YW2jxCrS`; commands run sequentially from checkout root. No historical PASS substituted.
 
 | check | command | exit | result |
 |---|---|---:|---|
 | build | `swift build -Xswiftc -warnings-as-errors` | 0 | PASS |
-| inventory: CleanupLibraryCloudSyncTests | `swift test list \| grep -Fq 'CleanupLibraryCloudSyncTests'` | 0 | PASS |
-| inventory: DictationDictionaryCloudSyncTests | `swift test list \| grep -Fq 'DictationDictionaryCloudSyncTests'` | 0 | PASS |
-| inventory: CloudSyncJournalTests | `swift test list \| grep -Fq 'CloudSyncJournalTests'` | 0 | PASS |
-| inventory: CloudSyncLifecycleStoreTests | `swift test list \| grep -Fq 'CloudSyncLifecycleStoreTests'` | 0 | PASS |
-| inventory: LocalizationTests | `swift test list \| grep -Fq 'LocalizationTests'` | 0 | PASS |
-| five scoped suites | `swift test -Xswiftc -warnings-as-errors --filter 'CleanupLibraryCloudSyncTests\|DictationDictionaryCloudSyncTests\|CloudSyncJournalTests\|CloudSyncLifecycleStoreTests\|LocalizationTests'` | 1 | FAIL |
-| root full suite | `swift test -Xswiftc -warnings-as-errors` | 1 | FAIL |
-| shared full suite | `swift test --package-path Vendor/entrevoix-shared -Xswiftc -warnings-as-errors` | 0 | PASS |
-| coverage | `./Scripts/check-coverage.sh` | 1 | FAIL |
+| suite discovery | `swift test list \| grep -Fq 'CleanupLibraryCloudSyncTests'` | 0 | PASS |
+| suite discovery | `swift test list \| grep -Fq 'DictationDictionaryCloudSyncTests'` | 0 | PASS |
+| suite discovery | `swift test list \| grep -Fq 'CloudSyncJournalTests'` | 0 | PASS |
+| suite discovery | `swift test list \| grep -Fq 'CloudSyncLifecycleStoreTests'` | 0 | PASS |
+| suite discovery | `swift test list \| grep -Fq 'LocalizationTests'` | 0 | PASS |
+| five suites | `swift test -Xswiftc -warnings-as-errors --filter 'CleanupLibraryCloudSyncTests\|DictationDictionaryCloudSyncTests\|CloudSyncJournalTests\|CloudSyncLifecycleStoreTests\|LocalizationTests'` | 0 | PASS |
+| root tests | `swift test -Xswiftc -warnings-as-errors` | 0 | PASS |
+| shared tests | `swift test --package-path Vendor/entrevoix-shared -Xswiftc -warnings-as-errors` | 0 | PASS |
+| coverage | `./Scripts/check-coverage.sh` | 0 | PASS |
 | architecture | `./Scripts/check-architecture.sh` | 0 | PASS |
 
-- Scoped suites: 63 executed, 8 failures. Suite counts: CleanupLibraryCloudSyncTests 19/2 failures; DictationDictionaryCloudSyncTests 17/1; CloudSyncJournalTests 8/0; CloudSyncLifecycleStoreTests 7/5; LocalizationTests 12/0.
-- Root full: 350 XCTest tests, 8 failures; shared-package tests also completed: 69 XCTest, 32 Swift Testing, 8 Swift Testing, all passed.
-- Coverage: command reran full root suite; 8 failures. Coverage threshold/results not emitted; no coverage report or thresholds available in output. Threshold configuration unchanged; passing coverage not claimed.
-- `testM06R4`: `Tests/EntrevoixTests/Adapters/CleanupLibraryCloudSyncTests.swift:507: error: -[EntrevoixTests.CleanupLibraryCloudSyncTests testM06R4] : XCTAssertTrue failed`
-- Lifecycle failures: `Tests/EntrevoixTests/App/CloudSyncLifecycleStoreTests.swift:69: error: -[EntrevoixTests.CloudSyncLifecycleStoreTests testM06R5] : XCTAssertEqual failed`
-- Inventory commands returned exit 0, but grep filters emitted no matching output. Actual five-suite execution above confirms suites present.
+- Five suites: 63 executed, zero failures; cleanup19, dictionary17, journal8, lifecycle7, localization12. Ten `testM06R*` methods discovered/executed PASS; loop inventory31: R1=3, R2=18, R3=4, R4=3, R5=3. No inventory shrink.
+- Root final log: `Executed 350 tests, with 0 failures (0 unexpected) in 0.895 (0.909) seconds`; core `Executed 69 tests, with 0 failures (0 unexpected) in 0.034 (0.036) seconds`; Swift Testing32/8 runs PASS.
+- Shared final log: `Executed 82 tests, with 0 failures (0 unexpected) in 0.059 (0.062) seconds`; Swift Testing runs PASS. No combined Swift Testing total inferred; gate clarification did not consistently enumerate every component.
+- Coverage: `Shared EntrevoixCore: 1282/1394 lines (91.97%, required: 85%)`; `Testable application logic: 2349/2750 lines (85.42%, required: 80%)`.
+- Architecture: `Architecture boundaries verified.`
+- Task4 G1–G14 freshly PASS before final milestone gate. Recovered task1 G1: `GATE_OK discovered=8 executed=8`; task2 G1: `GATE_OK executed=51`, G2/G3 PASS; task3 G1/G2 PASS, original six behaviors executed. F1/F2 five protected methods discovered/executed PASS; corrected A5 edit fixtures intact.
 
 ## Tasks
-- `durable-journal` DONE — `.opencode/work/M06-durable-journal-r1/contract.md`; seven reconstructed regressions red before implementation, fresh 7/7 PASS, three lenses clear.
-- `serialized-merge-workers` DONE — `.opencode/work/M06-serialized-merge-workers-r1/contract.md`; 21 new wrapper tests behavioral red, historical workers reconstructed; F1/F2 five cases reproduced with 82 assertion failures, FIX then fresh 35/35 PASS and scoped three-lens review clear. Both findings fixed, none refuted/new.
-- `mutation-and-origin-wiring` DONE — `.opencode/work/M06-mutation-and-origin-wiring/contract.md`; four new behaviors red, two unchanged-behavior characterizations retained; six cases PASS and three lenses clear.
-- `race-restart-regressions` BLOCKED — `.opencode/work/M06-race-restart-regressions/contract.md`; ten named methods/31 loop cases added. R1=3, R2=18, R3=4, R4=3, R5=3. Seven methods PASS; three methods FAIL with eight assertion failures from wrong fixture/oracle. No final task4 review clearance.
+- `durable-journal` DONE — `.opencode/work/M06-durable-journal-r1/contract.md`. Saved genuine seven-case RED/reconstruction/review evidence retained under D008; exact saved artifacts inventoried; fresh eight-case gate PASS.
+- `serialized-merge-workers` DONE — `.opencode/work/M06-serialized-merge-workers-r1/contract.md`. Saved behavioral RED and F1/F2 reproduction/FIX/three-lens clearance retained; fresh required28 plus all discovered51 CloudSync tests PASS; five F1/F2 regressions PASS.
+- `mutation-and-origin-wiring` DONE — `.opencode/work/M06-mutation-and-origin-wiring/contract.md`. Saved four behavioral RED/two characterizations and review clearance retained; fresh original six tests PASS; added R5 separately included in full lifecycle/scoped gates.
+- `race-restart-regressions` DONE — `.opencode/work/M06-race-restart-regressions-r1/contract.md`. Original contract read-only. Independent baseline seven methods PASS/three malformed-fixture methods FAIL/eight assertions; authorized bounded repair, independent G1–G14 and correctness/security/contract review clear. Ten methods/31 cases PASS.
 
 ## Deviations from spec
-- D007 applied first: absent tasks1–2 rebuilt regression-first; historical contracts reference only. New `-r1` contracts preserve frozen persisted format and interfaces. No historical DONE skipped.
-- Task2 G1 originally requested Swift Testing xUnit artifact absent for XCTest even on successful execution. c-spec supplied discovery/stdout inventory check covering same 28 required names plus every discovered CloudSync case; fresh 35 executed PASS. No acceptance weakened.
-- Task3 A3/A6 mandatory-red impossible for already-existing callbacks/validation guards. Strengthened actual persisted/pending-state characterizations retained; four new behaviors independently red before implementation. Earlier inconsistent adoption PASS report discarded; controlled-gate fresh RED/PASS evidence used.
-- Literal task4 publish-success-before-blocked-old-fetch-return impossible with serialized worker. R1 verifies intended stale merge/unrelated retention and no publication while fetch blocked; three identity cases PASS.
-- Task4 characterizations rejected by c-testwright mandatory-red profile. c-impl added test artifacts only; no task4 production edits. Both writing profiles subsequently forbade fixture correction, despite unchanged acceptance intent; unresolved [plan] below.
-- Mutation/property tooling absent (`swift-mutants`, `hypothesis`); informational HARDEN SKIPPED, no dependencies installed. Existing deterministic race tests still executed.
-- Review agents lacked shell for some task2 diff/history checks; actual source/tests inspected. Independent c-gate provided fresh execution; orchestrator checked ownership after IMPL/FIX. No unexplained new artifact loss observed; architect/conductor amendments preserved.
+- D008 applied; same attempt3, exclusive `ms/M06` checkout/H03 retained. Tasks1–3 saved87fea0c artifacts matched before repair; no unnecessary reconstruction or replacement of valid regression/review evidence. Architect/conductor amendments and state preserved; no planning edits, commits, moves or resets.
+- Existing task4 contract remains read-only; replacement carries original R1–R5/G1–G14. General-purpose `build` writer session `ses_ec48471c7ffeSfAr3oTrLBw04i` completed after verifying fixture-repair permission. Only `WorkerScenarios.r4` and `testM06R5` changed; final ownership diff26 insertions/8 deletions, no production/unrelated-test changes.
+- R4 old oracle invented literal `save`; fixed exact messages `Cloud sync subscription failed.` and `Cloud sync failed; pending changes retained.` independently required. R5 old `[0]` fixture could select different prompt after callback reorder; original UUID now captured, both mutations/expected singleton resolve same identity. Literal second instructions/name, unrelated content, exact durable pending/revision/order/preferences/newest remote/two-save/clearance assertions retained. Expectations not derived from journal output.
+- Characterization fixture failures not counted as behavioral RED. Earlier tasks' genuine RED and protected F1/F2 evidence unchanged. Serialized R1 schedule retained: blocked old fetch prevents publication; release then verify merge and single operation, rather than manufacture impossible publish-before-fetch-return schedule.
+- Task3 G2 original whole-suite EXPECT six became literally impossible after authorized seventh R5 method. c-spec supplied filter for same original six names; EXPECT unchanged. Full seven-method lifecycle suite still executes in task4/milestone gates. No acceptance/test removed.
+- Inherited task2 gate verifies XCTest discovery/stdout rather than unavailable Swift Testing xUnit artifact; frozen28 required methods and all discovered cases still mandatory. No acceptance weakening.
+- Mutation/property tooling absent: informational HARDEN SKIPPED for `swift-mutants`/`hypothesis`; no dependencies installed. Deterministic controlled-continuation race tests executed.
+- Repair reviews sequential: correctness `ses_ec47e0514ffeZnnfyeivZ0WeTh`, security `ses_ec47d3615ffe2SHidHFQd2nEWY`, contract `ses_ec47ca0eeffeb88vKAU5kh44BY`. All `FINDINGS: none`; correctness/security supplied detailed stable-ID/non-tautological-oracle/privacy clearance. Contract lens returned findings-only format on evidence follow-up; no extra claims inferred. Task4 raised0/confirmed0/refuted0; retained task2 F1/F2 fixed2.
+- Async repair completion received/read from existing session; no duplicate repair dispatched. Malformed gate outputs corrected before ledger copy; final suite counts use fresh logs, not earlier summaries.
 
 ## Escalations
-- [plan] What: R4/R5 fixture repairs blocked by active L3 profile hard rules. Why: c-testwright forbids already-green characterization/fixture repair; c-impl forbids changing failing test inputs/assertions. R5 edits `[0]` after callback reorder, targeting different prompt instead of same ID; R4 invents literal `save` rather than generic safe failure/pending diagnostic. Option: authorize fixture-repair-capable L3 profile, preserve stable same-item/pending assertions and exact generic diagnostic criterion, rerun gates/review (Recommended), or revise harness dispatch/profile policy without changing product acceptance.
+- None.
 
 ## Follow-ups
-- Repair R5 fixture using captured stable prompt/workflow identity; preserve newer-revision/durable pending assertions. Repair R4 oracle to fixed generic failure/pending plus subscription diagnostic and no private payload.
-- Rerun task4 ten methods/31 cases and all task gates; then correctness/security/contract review/refutation/FIX as needed. Reverify recovered tasks1–2 inventories and final five-suite/root/shared/coverage/architecture commands.
-- No worktree/branch moves, resets, commits, program state/planning edits, live services or app assembly. Live cross-device validation unchecked. UserDefaults crash-flush durability remains platform limitation.
+- Conductor alone advances execution state; L1 independently reruns milestone gates before acceptance.
+- Live cross-device CloudKit validation and app assembly not authorized/run. No live services or real credentials used. UserDefaults crash-flush durability remains platform limitation.

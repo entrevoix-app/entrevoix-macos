@@ -12,15 +12,20 @@ final class CloudSyncLifecycleStoreTests: XCTestCase {
             let app = f.makeApp()
             await workerDrain()
             f.preferences.saved.removeAll()
+            let original = app.preferences
+            let originalPrompt = try XCTUnwrap(original.cleanupPrompts.first)
+            let originalWorkflow = try XCTUnwrap(original.cleanupWorkflows.first)
+            let promptID = originalPrompt.id
+            let workflowID = originalWorkflow.id
             let oldSave = WorkerGate()
             f.cloud.saveGate = oldSave
             switch identity {
             case "prompt":
-                var prompt = app.preferences.cleanupPrompts[0]
+                var prompt = try XCTUnwrap(app.preferences.cleanupPrompts.first { $0.id == promptID })
                 prompt.instructions = "First instructions"
                 XCTAssertNil(app.saveCleanupPrompt(prompt))
             case "workflow":
-                var workflow = app.preferences.cleanupWorkflows[0]
+                var workflow = try XCTUnwrap(app.preferences.cleanupWorkflows.first { $0.id == workflowID })
                 workflow.name = "First workflow"
                 XCTAssertNil(app.promptLibrary.saveWorkflow(workflow))
             case "dictionary": XCTAssertTrue(app.updateDictationDictionaryTerm("one", to: "first"))
@@ -33,11 +38,11 @@ final class CloudSyncLifecycleStoreTests: XCTestCase {
             f.cloud.fetchGate = nextFetch
             switch identity {
             case "prompt":
-                var prompt = app.preferences.cleanupPrompts[0]
+                var prompt = try XCTUnwrap(app.preferences.cleanupPrompts.first { $0.id == promptID })
                 prompt.instructions = "Second instructions"
                 XCTAssertNil(app.saveCleanupPrompt(prompt))
             case "workflow":
-                var workflow = app.preferences.cleanupWorkflows[0]
+                var workflow = try XCTUnwrap(app.preferences.cleanupWorkflows.first { $0.id == workflowID })
                 workflow.name = "Second workflow"
                 XCTAssertNil(app.promptLibrary.saveWorkflow(workflow))
             case "dictionary": XCTAssertTrue(app.updateDictationDictionaryTerm("first", to: "second"))
@@ -63,11 +68,24 @@ final class CloudSyncLifecycleStoreTests: XCTestCase {
                     XCTAssertEqual(state.order, newest.dictationDictionary)
                 }
             } else {
+                var editedPrompt = try XCTUnwrap(original.cleanupPrompts.first { $0.id == promptID })
+                editedPrompt.instructions = "Second instructions"
+                var editedWorkflow = try XCTUnwrap(original.cleanupWorkflows.first { $0.id == workflowID })
+                editedWorkflow.name = "Second workflow"
+                if identity == "prompt" {
+                    XCTAssertEqual(try XCTUnwrap(newest.cleanupPrompts.first { $0.id == promptID }), editedPrompt)
+                    XCTAssertEqual(newest.cleanupPrompts.filter { $0.id != promptID }, original.cleanupPrompts.filter { $0.id != promptID })
+                    XCTAssertEqual(newest.cleanupWorkflows, original.cleanupWorkflows)
+                } else {
+                    XCTAssertEqual(try XCTUnwrap(newest.cleanupWorkflows.first { $0.id == workflowID }), editedWorkflow)
+                    XCTAssertEqual(newest.cleanupWorkflows.filter { $0.id != workflowID }, original.cleanupWorkflows.filter { $0.id != workflowID })
+                    XCTAssertEqual(newest.cleanupPrompts, original.cleanupPrompts)
+                }
                 for state in [try XCTUnwrap(f.journal.cleanup), try XCTUnwrap(restarted.cleanup)] {
                     XCTAssertEqual(state.desired, newest.library)
                     XCTAssertEqual(state.revision, revision)
-                    XCTAssertEqual(state.pendingPromptUpserts, identity == "prompt" ? [newest.cleanupPrompts[0]] : [])
-                    XCTAssertEqual(state.pendingWorkflowUpserts, identity == "workflow" ? newest.cleanupWorkflows : [])
+                    XCTAssertEqual(state.pendingPromptUpserts, identity == "prompt" ? [editedPrompt] : [])
+                    XCTAssertEqual(state.pendingWorkflowUpserts, identity == "workflow" ? [editedWorkflow] : [])
                     XCTAssertEqual(state.pendingPromptDeletes, [])
                     XCTAssertEqual(state.pendingWorkflowDeletes, [])
                     XCTAssertEqual(state.promptOrder, expectedCleanup.promptOrder)

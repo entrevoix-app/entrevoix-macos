@@ -503,8 +503,8 @@ enum WorkerScenarios {
         f.store.failSave = true
         f.start(["2"])
         await workerDrain()
-        XCTAssertTrue(f.logger.messages.contains { $0.lowercased().contains("subscription") && $0.lowercased().contains("fail") })
-        XCTAssertTrue(f.logger.messages.contains { $0.lowercased().contains("save") && $0.lowercased().contains("fail") && $0.lowercased().contains("pending") })
+        XCTAssertTrue(f.logger.messages.contains("Cloud sync subscription failed."))
+        XCTAssertTrue(f.logger.messages.contains("Cloud sync failed; pending changes retained."))
         XCTAssertEqual(f.revision, revision)
         XCTAssertTrue(f.pending)
         f.restart()
