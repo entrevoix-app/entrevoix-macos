@@ -5,10 +5,15 @@ import EntrevoixCore
 @MainActor
 @Observable
 final class AppLogStore: LogWriting {
+    static let maximumEntries = 1_000
+
     private(set) var entries: [AppLogEntry] = []
 
     func log(_ message: String) {
         entries.append(AppLogEntry(message: message))
+        if entries.count > Self.maximumEntries {
+            entries.removeFirst(entries.count - Self.maximumEntries)
+        }
     }
 
     func clear() {
