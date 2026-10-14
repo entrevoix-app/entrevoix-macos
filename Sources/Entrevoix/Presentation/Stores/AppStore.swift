@@ -205,17 +205,17 @@ final class AppStore {
     func addDictationDictionaryTerm(_ rawTerm: String) -> Bool {
         guard let term = AppPreferences.normalizedDictationDictionary([rawTerm]).first,
               !preferences.dictationDictionary.contains(term) else { return false }
-        preferences.dictationDictionary.append(term)
-        savePreferences()
-        cloudSyncLifecycle.publishDictationDictionary()
+        var next = preferences
+        next.dictationDictionary.append(term)
+        cloudSyncLifecycle.commitDictationDictionary(next)
         return true
     }
 
     func removeDictationDictionaryTerm(_ term: String) {
         guard let index = preferences.dictationDictionary.firstIndex(of: term) else { return }
-        preferences.dictationDictionary.remove(at: index)
-        savePreferences()
-        cloudSyncLifecycle.publishDictationDictionary()
+        var next = preferences
+        next.dictationDictionary.remove(at: index)
+        cloudSyncLifecycle.commitDictationDictionary(next)
     }
 
     @discardableResult
@@ -223,9 +223,9 @@ final class AppStore {
         guard let updatedTerm = AppPreferences.normalizedDictationDictionary([rawTerm]).first,
               let index = preferences.dictationDictionary.firstIndex(of: term),
               updatedTerm == term || !preferences.dictationDictionary.contains(updatedTerm) else { return false }
-        preferences.dictationDictionary[index] = updatedTerm
-        savePreferences()
-        cloudSyncLifecycle.publishDictationDictionary()
+        var next = preferences
+        next.dictationDictionary[index] = updatedTerm
+        cloudSyncLifecycle.commitDictationDictionary(next)
         return true
     }
 

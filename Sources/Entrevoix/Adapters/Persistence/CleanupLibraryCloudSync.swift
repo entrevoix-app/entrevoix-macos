@@ -8,55 +8,124 @@ final class CleanupLibraryCloudSync {
     var onRemoteLibrary: ((CleanupLibrary) -> Void)?
 
     private let store: any CleanupLibraryCloudStoring
-    private var lastLibrary: CleanupLibrary?
-    private var initialSyncTask: Task<Void, Never>?
-    private var publishTask: Task<Void, Never>?
+    let journal: CloudSyncJournal
+    let logger: any LogWriting
+    private var worker: Task<Void, Never>?
+    private var queued = false
+    private var needsBootstrap = false
+    private var needsSubscription = false
 
-    init(store: any CleanupLibraryCloudStoring = CloudKitCleanupLibraryStore()) {
+    convenience init(store: any CleanupLibraryCloudStoring = CloudKitCleanupLibraryStore()) {
+        let logger = CloudSyncNullLogger()
+        self.init(store: store, journal: CloudSyncJournal(logger: logger), logger: logger)
+    }
+
+    init(store: any CleanupLibraryCloudStoring = CloudKitCleanupLibraryStore(),
+         journal: CloudSyncJournal, logger: any LogWriting) {
         self.store = store
+        self.journal = journal
+        self.logger = logger
     }
 
     deinit {
-        initialSyncTask?.cancel()
-        publishTask?.cancel()
+        worker?.cancel()
     }
 
     func start(with localLibrary: CleanupLibrary, seedLocalLibrary: Bool) {
-        initialSyncTask?.cancel()
-        initialSyncTask = Task { @MainActor [weak self, store] in
-            do {
-                try await store.ensureSubscription(id: Self.subscriptionID)
-                let library = try await store.bootstrap(localLibrary: localLibrary, seedLocalLibrary: seedLocalLibrary)
-                guard !Task.isCancelled else { return }
-                self?.lastLibrary = library
-                self?.onRemoteLibrary?(library)
-            } catch { }
+        guard journal.prepareCleanup() else { return }
+        if journal.cleanup?.confirmed == nil, seedLocalLibrary {
+            guard journal.recordCleanup(previous: journal.cleanup!.desired, desired: localLibrary) else { return }
         }
+        needsBootstrap = true
+        needsSubscription = true
+        enqueue()
     }
 
     func publish(_ preferences: AppPreferences) {
+        guard journal.prepareCleanup() else { return }
         let library = CleanupLibrary(prompts: preferences.cleanupPrompts, workflows: preferences.cleanupWorkflows)
-        let previousLibrary = lastLibrary
-        publishTask?.cancel()
-        publishTask = Task { @MainActor [weak self, store] in
-            do {
-                let replacement = if let previousLibrary { previousLibrary } else { try await store.fetchLibrary() }
-                try await store.saveLibrary(library, replacing: replacement)
-                guard !Task.isCancelled else { return }
-                self?.lastLibrary = library
-            } catch { }
-        }
+        guard journal.recordCleanup(previous: journal.cleanup!.desired, desired: library) else { return }
+        enqueue()
     }
 
     func refresh() {
-        initialSyncTask?.cancel()
-        initialSyncTask = Task { @MainActor [weak self, store] in
-            do {
-                guard let library = try await store.fetchLibrary(), !Task.isCancelled else { return }
-                self?.lastLibrary = library
-                self?.onRemoteLibrary?(library)
-            } catch { }
+        guard journal.prepareCleanup() else { return }
+        enqueue()
+    }
+
+    private func enqueue() {
+        queued = true
+        guard worker == nil else { return }
+        worker = Task { @MainActor [weak self] in
+            await self?.run()
         }
+    }
+
+    private func run() async {
+        defer { worker = nil }
+        while queued, journal.isAvailable, !Task.isCancelled {
+            queued = false
+            if needsSubscription {
+                needsSubscription = false
+                do { try await store.ensureSubscription(id: Self.subscriptionID) }
+                catch { logger.log("Cloud sync subscription failed.") }
+            }
+            do {
+                var bootstrapped: CleanupLibrary?
+                if needsBootstrap {
+                    bootstrapped = try await store.bootstrap(
+                        localLibrary: CleanupLibrary(prompts: [], workflows: []), seedLocalLibrary: false)
+                    needsBootstrap = false
+                }
+                guard journal.isAvailable, !Task.isCancelled else { return }
+                let remote: CleanupLibrary?
+                if let bootstrapped, let state = journal.cleanup, !hasPending(state) {
+                    remote = bootstrapped
+                } else {
+                    remote = try await store.fetchLibrary()
+                }
+                guard journal.isAvailable, !Task.isCancelled, let state = journal.cleanup else { return }
+                let baseline = remote ?? CleanupLibrary(prompts: [], workflows: [])
+                let merged = CleanupLibrary(
+                    prompts: merge(baseline.prompts, upserts: state.pendingPromptUpserts,
+                                   deletes: state.pendingPromptDeletes, order: state.promptOrder),
+                    workflows: merge(baseline.workflows, upserts: state.pendingWorkflowUpserts,
+                                     deletes: state.pendingWorkflowDeletes, order: state.workflowOrder))
+                let pending = hasPending(state)
+                if pending {
+                    guard journal.updateCleanupDesired(merged, revision: state.revision) else { return }
+                } else {
+                    guard journal.acknowledgeCleanup(merged, revision: state.revision) else { return }
+                }
+                onRemoteLibrary?(merged)
+                if pending {
+                    try await store.saveLibrary(merged, replacing: remote)
+                    guard journal.isAvailable, !Task.isCancelled else { return }
+                    journal.acknowledgeCleanup(merged, revision: state.revision)
+                }
+            } catch {
+                logger.log("Cloud sync failed; pending changes retained.")
+            }
+        }
+    }
+
+    private func hasPending(_ state: CloudSyncJournal.CleanupState) -> Bool {
+        !state.pendingPromptUpserts.isEmpty || !state.pendingPromptDeletes.isEmpty
+            || !state.pendingWorkflowUpserts.isEmpty || !state.pendingWorkflowDeletes.isEmpty
+            || state.promptOrder != nil || state.workflowOrder != nil
+    }
+
+    private func merge<Item: Identifiable>(_ remote: [Item], upserts: [Item], deletes: [UUID],
+                                          order: [UUID]?) -> [Item] where Item.ID == UUID {
+        var values = remote.filter { !deletes.contains($0.id) }
+        for item in upserts {
+            values.removeAll { $0.id == item.id }
+            values.append(item)
+        }
+        guard let order else { return values }
+        let unaffected = values.filter { !order.contains($0.id) }
+        let ordered = order.compactMap { id in values.first { $0.id == id } }
+        return unaffected + ordered
     }
 }
 

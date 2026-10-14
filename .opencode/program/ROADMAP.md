@@ -173,3 +173,15 @@ D006 affected-part consistency review (2026-10-14; plan checks only):
 8. ✅ Gates and declared Stack tooling unchanged.
 9. ✅ Glossary and product terminology unchanged.
 10. ✅ Vision, Out of scope, Constraints and H01–H05 unchanged; no source/report edits or product behavior change.
+
+D007 affected-part consistency review (2026-10-14; plan checks only, no implementation verification):
+1. ✅ Dependencies unchanged; deterministic lint confirms acyclic graph and existing IDs.
+2. ✅ Waves unchanged; M06 remains wave 3 after merged M02/M03.
+3. ✅ M06 Owns unchanged and disjoint from same-wave M07; checkout reservation grants no additional path ownership.
+4. ✅ Five shared interfaces unchanged; implementers/consumers/M01 scaffolds retained. Recovery uses journal internals, no new shared contract.
+5. ✅ M06 still consumes only implemented I-CONFIRMED-CLOUD/M03 and I-LOCAL-PREFERENCES/M02; dependencies unchanged.
+6. ✅ M06 retains four tasks; reconstruction/FIX/re-review repeats tasks 1–2, does not add tasks. Attempts=1 and max_attempts=3 retained; state coverage passes lint.
+7. ✅ A1–A6 unchanged. Fresh regression/FIX/re-review includes F1/F2; suite discovery gates reject missing suites, full root/shared gates explicitly verify existing A6. Historical DONE/PASS rejected.
+8. ✅ Added discovery/full-suite commands use PROJECT Stack SwiftPM/grep tooling; no dependency, service, secret or manual export added.
+9. ✅ Confirmed snapshot, pending edit, journal, revision and remote origin retain existing meanings; historical report/contracts serve reconstruction only.
+10. ✅ Vision, Out of scope, Constraints, schemas and H01–H05 unchanged; H03 approved retained. Explicit user reservation applied; amendment edits program documents/state only, not source/reports/worktrees. Live cloud/assembly still unauthorized.
