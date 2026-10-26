@@ -3,6 +3,15 @@
     <channel>
         <title>Entrevoix</title>
         <item>
+            <title>0.6.0</title>
+            <pubDate>Mon, 26 Oct 2026 09:37:31 +0000</pubDate>
+            <sparkle:version>31</sparkle:version>
+            <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/entrevoix-app/entrevoix-macos/releases/download/v0.6.0/Entrevoix-0.6.0-macos.dmg" length="4809386" type="application/octet-stream" sparkle:edSignature="rvjOKFu1PUMnj5/DnhxY1gN6u3SYONPGbhO5dRWzNB8pUJq2J/8i/tDPq7xkB4xU9ska+nFRla2lsKmv8reVCA=="/>
+        </item>
+        <item>
             <title>0.6.0-dev.4</title>
             <pubDate>Fri, 18 Sep 2026 17:02:38 +0000</pubDate>
             <sparkle:channel>dev</sparkle:channel>
@@ -11,26 +20,6 @@
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/entrevoix-app/entrevoix-macos/releases/download/v0.6.0-dev.4/Entrevoix-0.6.0-dev.4-macos.dmg" length="4809300" type="application/octet-stream" sparkle:edSignature="CL6o/6AhjhxMj4PUGGJpcb3RTple/s9NPPDpB/X0edqV0AyOJY6uAy7WHVOKNW4waNoTVVr7YNJYd4A64UFvAg=="/>
-        </item>
-        <item>
-            <title>0.6.0-dev.3</title>
-            <pubDate>Mon, 14 Sep 2026 17:35:14 +0000</pubDate>
-            <sparkle:channel>dev</sparkle:channel>
-            <sparkle:version>29</sparkle:version>
-            <sparkle:shortVersionString>0.6.0-dev.3</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/entrevoix-app/entrevoix-macos/releases/download/v0.6.0-dev.3/Entrevoix-0.6.0-dev.3-macos.dmg" length="4809290" type="application/octet-stream" sparkle:edSignature="IljtcA0EcxbnUFCYyWuf0H3jgxO9xtHl8JBXRGoL4r3QI5+9J8mllzfwaw+GyTR6PDHi222bIppEfHJ75GXnBg=="/>
-        </item>
-        <item>
-            <title>0.6.0-dev.2</title>
-            <pubDate>Sun, 13 Sep 2026 13:27:40 +0000</pubDate>
-            <sparkle:channel>dev</sparkle:channel>
-            <sparkle:version>28</sparkle:version>
-            <sparkle:shortVersionString>0.6.0-dev.2</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/entrevoix-app/entrevoix-macos/releases/download/v0.6.0-dev.2/Entrevoix-0.6.0-dev.2-macos.dmg" length="4766057" type="application/octet-stream" sparkle:edSignature="jsB2iV7ICt3Ah29eW1/ZEgNV0CrV50JMhvI4S9R5AM3YKnUHgQA0yV6ECR++1WUkNJ2JAd4udCiXSnw4XgDJBg=="/>
         </item>
         <item>
             <title>0.5.0</title>
@@ -59,15 +48,6 @@
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/entrevoix-app/entrevoix-macos/releases/download/v0.4.0/Entrevoix-0.4.0-macos.dmg" length="4548057" type="application/octet-stream" sparkle:edSignature="5a45V0XHONtKN7dMiqdxsh0j7Sv+DW5nhqyxjiGtRA4f1czei/yg+VNCE2mPH55UR8YHez6OG/SKsP2djnHXAA=="/>
-        </item>
-        <item>
-            <title>0.3.4</title>
-            <pubDate>Mon, 24 Aug 2026 10:23:58 +0000</pubDate>
-            <sparkle:version>16</sparkle:version>
-            <sparkle:shortVersionString>0.3.4</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/entrevoix-app/entrevoix-macos/releases/download/v0.3.4/Entrevoix-0.3.4-macos.dmg" length="4458113" type="application/octet-stream" sparkle:edSignature="4iElt+Z8l7PhUFiAJ6RH2qdvAdLrCSLfKaw4aeSyyzYlayV3fmkqJjraoBAHQkb4V3EF1QsbY8P1XodKOubkCg=="/>
         </item>
     </channel>
 </rss>
