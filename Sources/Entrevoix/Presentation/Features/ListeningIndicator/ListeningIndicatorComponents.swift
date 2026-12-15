@@ -1,5 +1,5 @@
 import AppKit
-import EntrevoixCore
+import EntrevoixKit
 import SwiftUI
 
 /// Owns only the AppKit panel and its hosted SwiftUI content.

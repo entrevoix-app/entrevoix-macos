@@ -1,8 +1,7 @@
 import AVFAudio
 import Foundation
 import XCTest
-import EntrevoixCore
-@testable import EntrevoixOpenAIAdapters
+import EntrevoixKit
 @testable import Entrevoix
 
 final class OpenAITranscriptionServiceTests: XCTestCase {

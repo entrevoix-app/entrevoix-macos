@@ -1,8 +1,7 @@
 import Foundation
 import Testing
-import EntrevoixAppleAdapters
-import EntrevoixCore
-@testable import EntrevoixOpenAIAdapters
+import EntrevoixAppleKit
+import EntrevoixKit
 @testable import Entrevoix
 
 @Suite("Provider model catalogue")

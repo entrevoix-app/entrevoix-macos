@@ -1,7 +1,7 @@
 import ApplicationServices
 import AVFoundation
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 @MainActor
 protocol MicrophonePermissionResetCommandRunning: AnyObject {

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
-import EntrevoixCore
-@testable import EntrevoixOpenAIAdapters
+import EntrevoixKit
+@testable import Entrevoix
 
 @Test("Anthropic cleanup builds a Messages request and extracts text blocks")
 func anthropicCleanupBuildsExpectedRequest() async throws {

@@ -1,7 +1,7 @@
 import Foundation
 import Network
 import XCTest
-import EntrevoixCore
+import EntrevoixKit
 @testable import Entrevoix
 
 final class CodexOAuthTests: XCTestCase {

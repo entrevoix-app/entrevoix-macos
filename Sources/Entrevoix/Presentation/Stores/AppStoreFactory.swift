@@ -1,4 +1,4 @@
-import EntrevoixCore
+import EntrevoixKit
 
 @MainActor
 enum AppStoreFactory {

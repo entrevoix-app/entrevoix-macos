@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import Synchronization
 import XCTest
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 @testable import Entrevoix
 
 final class FrozenStopTests: XCTestCase {

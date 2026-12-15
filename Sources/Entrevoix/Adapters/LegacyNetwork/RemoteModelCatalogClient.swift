@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 public struct RemoteModelCatalogClient: RemoteModelDiscovering {
     private let transport: any HTTPTransporting

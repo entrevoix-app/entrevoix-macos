@@ -1,6 +1,6 @@
 import CloudKit
 import CryptoKit
-import EntrevoixCore
+import EntrevoixKit
 import Foundation
 
 @MainActor

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import AppKit
-import EntrevoixCore
+import EntrevoixKit
 @testable import Entrevoix
 
 @MainActor

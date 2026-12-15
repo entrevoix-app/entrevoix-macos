@@ -1,4 +1,3 @@
-import EntrevoixCore
 import SwiftUI
 
 struct LogsView: View {

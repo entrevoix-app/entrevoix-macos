@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import EntrevoixCore
+import EntrevoixKit
 
 @MainActor
 @Observable

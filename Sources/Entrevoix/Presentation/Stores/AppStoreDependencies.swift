@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 @MainActor
 struct AppStoreDependencies {

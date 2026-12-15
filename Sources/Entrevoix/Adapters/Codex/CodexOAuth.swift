@@ -2,8 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import Network
-import EntrevoixCore
-import EntrevoixOpenAIAdapters
+import EntrevoixKit
 
 /// Constants for the undocumented ChatGPT Codex protocol. Keeping these in one
 /// adapter makes changes to the external protocol contained and reviewable.

@@ -1,6 +1,6 @@
 import AppKit
 import KeyboardShortcuts
-import EntrevoixCore
+import EntrevoixKit
 import Observation
 import SwiftUI
 

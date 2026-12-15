@@ -1,5 +1,5 @@
 import ServiceManagement
-import EntrevoixCore
+import EntrevoixKit
 
 @MainActor
 final class LaunchAtLoginService: LaunchAtLoginControlling {

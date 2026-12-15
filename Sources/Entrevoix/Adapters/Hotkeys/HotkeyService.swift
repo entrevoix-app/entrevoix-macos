@@ -2,7 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import KeyboardShortcuts
 
-@preconcurrency import EntrevoixCore
+@preconcurrency import EntrevoixKit
 
 @MainActor
 extension KeyboardShortcuts.Name {

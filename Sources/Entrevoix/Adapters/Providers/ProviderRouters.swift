@@ -1,6 +1,6 @@
 import Foundation
-import EntrevoixAppleAdapters
-import EntrevoixCore
+import EntrevoixAppleKit
+import EntrevoixKit
 
 struct ProviderSpeechRouter: SpeechTranscribing {
     let remote: any SpeechTranscribing

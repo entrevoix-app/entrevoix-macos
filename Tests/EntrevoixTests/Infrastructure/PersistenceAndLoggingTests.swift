@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
-import EntrevoixCore
-import EntrevoixAppleAdapters
+import EntrevoixKit
+import EntrevoixAppleKit
 @testable import Entrevoix
 
 final class PersistenceAndLoggingTests: XCTestCase {

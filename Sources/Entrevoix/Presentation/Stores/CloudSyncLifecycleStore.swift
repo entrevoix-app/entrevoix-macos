@@ -1,4 +1,4 @@
-import EntrevoixCore
+import EntrevoixKit
 
 @MainActor
 final class CloudSyncLifecycleStore {

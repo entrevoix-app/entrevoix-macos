@@ -1,8 +1,8 @@
 import AVFAudio
 import Foundation
 import Testing
-import EntrevoixCore
-@testable import EntrevoixOpenAIAdapters
+import EntrevoixKit
+@testable import Entrevoix
 
 @Test("AAC and FLAC uploads use matching multipart metadata and valid audio")
 func remoteTranscriptionEncodesSelectedUploadFormat() async throws {

@@ -1,6 +1,5 @@
 import Foundation
-import EntrevoixCore
-import EntrevoixOpenAIAdapters
+import EntrevoixKit
 
 struct CodexCleanupService: TextCleaning {
     private let transport: any HTTPTransporting

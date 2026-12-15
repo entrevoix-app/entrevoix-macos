@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import EntrevoixCore
+import EntrevoixKit
 @testable import Entrevoix
 
 final class FoundationContractsTests: XCTestCase {

@@ -1,7 +1,6 @@
 import Foundation
-import EntrevoixAppleAdapters
-import EntrevoixCore
-import EntrevoixOpenAIAdapters
+import EntrevoixAppleKit
+import EntrevoixKit
 
 @MainActor
 enum CompositionRoot {

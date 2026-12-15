@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import XCTest
 @testable import Entrevoix
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 
 #if !M03_TEST_SEAM_MISSING
 final class CloudKitDictationDictionaryStoreTests: XCTestCase {

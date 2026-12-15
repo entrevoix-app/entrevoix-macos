@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
-import EntrevoixCore
-@testable import EntrevoixAppleAdapters
+import EntrevoixKit
+@testable import EntrevoixAppleKit
 @testable import Entrevoix
 
 final class KeychainStoreTests: XCTestCase {

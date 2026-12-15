@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 /// Text cleanup adapter for Anthropic's Messages API.
 public struct AnthropicTextCleanupService: TextCleaning {

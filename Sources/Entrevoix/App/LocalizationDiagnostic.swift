@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 enum LocalizationDiagnostic {
     private static let command = "--verify-localization"

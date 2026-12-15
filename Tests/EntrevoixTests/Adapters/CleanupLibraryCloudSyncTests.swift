@@ -1,7 +1,7 @@
 import CloudKit
 import XCTest
 @testable import Entrevoix
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 
 final class CleanupLibraryCloudSyncTests: XCTestCase {
     @MainActor func testM06R1() async throws {

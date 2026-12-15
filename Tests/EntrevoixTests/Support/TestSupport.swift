@@ -1,8 +1,7 @@
 import Foundation
 import XCTest
-import EntrevoixCore
-@testable import EntrevoixAppleAdapters
-import EntrevoixOpenAIAdapters
+import EntrevoixKit
+@testable import EntrevoixAppleKit
 @testable import Entrevoix
 
 enum AppStubError: LocalizedError, LogSafeError, Equatable, Sendable {
@@ -394,7 +393,7 @@ final class AppDate {
     func advance(by interval: TimeInterval) { value.addTimeInterval(interval) }
 }
 
-final class MemoryKeychainAccess: CodexKeychainAccessing, EntrevoixAppleAdapters.KeychainAccessing, @unchecked Sendable {
+final class MemoryKeychainAccess: CodexKeychainAccessing, EntrevoixAppleKit.KeychainAccessing, @unchecked Sendable {
     var storage: [String: Data] = [:]
     var readError: (any Error)?
     var upsertError: (any Error)?

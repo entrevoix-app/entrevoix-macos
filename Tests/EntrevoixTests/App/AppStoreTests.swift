@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 @testable import Entrevoix
 
 final class AppStoreTests: XCTestCase {

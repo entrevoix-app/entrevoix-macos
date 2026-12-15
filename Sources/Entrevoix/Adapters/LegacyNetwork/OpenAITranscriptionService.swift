@@ -1,7 +1,7 @@
 import AudioToolbox
 import AVFAudio
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 public struct OpenAITranscriptionService: SpeechTranscribing {
     private let transport: any HTTPTransporting

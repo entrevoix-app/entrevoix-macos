@@ -13,9 +13,10 @@ import unittest
 
 sys.dont_write_bytecode = True
 REPOSITORY = Path(__file__).resolve().parents[1]
-CORE = "Vendor/entrevoix-shared/Sources/EntrevoixCore/Domain/Fixture.swift"
+# EntrevoixKit is gated in entrevoix-core CI, so its instrumented checkout must not count here.
+CORE = ".build/checkouts/entrevoix-core/apple/Sources/EntrevoixKit/Domain/Fixture.swift"
+APPLE = ".build/checkouts/entrevoix-core/apple/Sources/EntrevoixAppleKit/KeychainStore.swift"
 APP = "Sources/Entrevoix/Presentation/Stores/FixtureStore.swift"
-CORE_LABEL = "Shared EntrevoixCore"
 APP_LABEL = "Testable application logic"
 PREREQUISITES = (
     "xcodebuild -version", "xcrun --sdk macosx --show-sdk-version",
@@ -78,18 +79,25 @@ class CollectorTests(unittest.TestCase):
         self.assertIn(APP_LABEL + ": no source files found in coverage report",
                       result.stdout + result.stderr)
 
-    def test_root_shared_reports_and_path_aliases_union(self):
+    def test_reports_and_path_aliases_union(self):
         lines = range(1, 11)
         for absolute in (False, True):
             with self.subTest(absolute=absolute):
                 result = self.collect(
                     report(source_file(self.root / APP if absolute else APP, lines, lines)),
-                    report(source_file(self.root / CORE if absolute else CORE, lines, lines)),
+                    report(source_file(self.root / APPLE if absolute else APPLE, lines, lines)),
                     report(source_file(self.root / APP, lines, lines),
+                           source_file(self.root / APPLE, lines, lines),
                            source_file(self.root / CORE, lines, lines)))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.totals(result, CORE_LABEL, 10, 10)
-                self.totals(result, APP_LABEL, 10, 10)
+                self.totals(result, APP_LABEL, 20, 20)
+
+    def test_entrevoix_kit_checkout_is_excluded_from_application_bucket(self):
+        result = self.collect(report(source_file(self.root / CORE, range(1, 101), set()),
+                                     source_file(self.root / APP, range(1, 11), range(1, 11))))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.totals(result, APP_LABEL, 10, 10)
+        self.assertNotIn("EntrevoixKit", result.stdout)
 
     def test_duplicate_lines_union_ignores_summary_and_reads_all_data_entries(self):
         conflicting = {"count": 999, "covered": 999, "percent": 100}
@@ -114,15 +122,13 @@ class CollectorTests(unittest.TestCase):
         self.totals(result, APP_LABEL, 1, 1)
 
     def test_exact_integer_threshold_boundaries(self):
-        for core, app, expected in ((85, 80, 0), (84, 80, 1), (85, 79, 1)):
-            with self.subTest(core=core, application=app):
+        for app, expected in ((80, 0), (79, 1)):
+            with self.subTest(application=app):
                 result = self.collect(report(
-                    source_file(self.root / CORE, range(1, 101), range(1, core + 1)),
+                    source_file(self.root / CORE, range(1, 101), set()),
                     source_file(self.root / APP, range(1, 101), range(1, app + 1))))
                 self.assertEqual(result.returncode == 0, expected == 0, result.stdout + result.stderr)
-                self.totals(result, CORE_LABEL, core, 100)
                 self.totals(result, APP_LABEL, app, 100)
-                self.assertIn("required: 85%", result.stdout)
                 self.assertIn("required: 80%", result.stdout)
 
 
@@ -134,12 +140,11 @@ p = pathlib.Path
 root = p(os.environ["COVERAGE_FIXTURE_ROOT"])
 args = sys.argv[1:]
 tool = p(sys.argv[0]).name
-shared = "--package-path" in args and "entrevoix-shared" in args[args.index("--package-path") + 1]
-package = root / "Vendor/entrevoix-shared" if shared else root
+package = root
 active = package / ".build/out/Products/Debug"
 outside = root / "outside-coverage"
 mode = os.environ.get("COVERAGE_FIXTURE_MODE", "valid")
-if mode == "outside" and not shared:
+if mode == "outside":
     active = outside
 entry = {"tool": tool, "args": args}
 if tool == "swift" and "test" in args and "--show-codecov-path" not in args:
@@ -170,15 +175,15 @@ if tool == "swift":
         active.mkdir(parents=True, exist_ok=True)
         coverage = active / "codecov"
         coverage.mkdir(exist_ok=True)
-        prefix = "Shared" if shared else "Root"
-        if mode != "executable" or shared:
+        prefix = "Root"
+        if mode != "executable":
             for name in (prefix + "PackageTests.xctest/Contents/MacOS/" + prefix + "PackageTests",
                          prefix + "PackageTests"):
                 executable = active / name
                 executable.parent.mkdir(parents=True, exist_ok=True)
                 executable.write_text("current test executable")
                 executable.chmod(0o755)
-        if mode != "profile" or shared:
+        if mode != "profile":
             for name in (prefix + "-xctest.profraw", prefix + "-testing.profraw"):
                 (coverage / name).write_text("current profile")
     else:
@@ -193,10 +198,10 @@ elif tool == "xcrun":
         if mode == "report":
             sys.exit(0)
         files = []
-        shared_objects = any("Vendor/entrevoix-shared" in a and "PackageTests" in a for a in args)
         root_objects = any("RootPackageTests" in a for a in args)
-        for selected, filename in ((shared_objects and mode != "core", os.environ["COVERAGE_CORE"]),
-                                   (root_objects, os.environ["COVERAGE_APP"])):
+        # Root tests also instrument the entrevoix-core checkout; the collector must ignore it.
+        for selected, filename in ((root_objects, os.environ["COVERAGE_CORE"]),
+                                   (root_objects and mode != "application", os.environ["COVERAGE_APP"])):
             if selected:
                 segments = []
                 for line in range(1, 11):
@@ -233,8 +238,7 @@ class ShellTests(unittest.TestCase):
         self.env = {"PATH": str(tools) + os.pathsep + os.environ["PATH"],
                     "COVERAGE_FIXTURE_ROOT": str(self.root),
                     "COVERAGE_CORE": CORE, "COVERAGE_APP": APP}
-        self.active = [self.root / ".build/out/Products/Debug",
-                       self.root / "Vendor/entrevoix-shared/.build/out/Products/Debug"]
+        self.active = [self.root / ".build/out/Products/Debug"]
         for active in self.active:
             coverage = active / "codecov"
             coverage.mkdir(parents=True)
@@ -255,15 +259,14 @@ class ShellTests(unittest.TestCase):
 
     def assert_current_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for label in (CORE_LABEL, APP_LABEL):
-            self.assertRegex(result.stdout, re.escape(label) + r": 10/10 lines \(100(?:\.00)?%")
+        self.assertRegex(result.stdout, re.escape(APP_LABEL) + r": 10/10 lines \(100(?:\.00)?%")
+        self.assertNotIn("EntrevoixKit", result.stdout)
 
-    def test_shell_exports_current_root_shared_inventory_not_alternative_reports(self):
+    def test_shell_exports_current_root_inventory_not_alternative_reports(self):
         self.assert_current_success(self.shell())
         calls = self.calls()
         suites = [call for call in calls if call["tool"] == "swift" and "package" in call]
-        self.assertEqual({call["package"] for call in suites},
-                         {str(self.root), str(self.root / "Vendor/entrevoix-shared")})
+        self.assertEqual({call["package"] for call in suites}, {str(self.root)})
         for suite in suites:
             self.assertIn("--enable-code-coverage", suite["args"])
             self.assertIn("-Xswiftc", suite["args"])
@@ -298,10 +301,10 @@ class ShellTests(unittest.TestCase):
         result = self.shell("profile")
         self.assertNotEqual(result.returncode, 0, "Missing current root profiles must fail despite stale profiles")
 
-    def test_shell_rejects_empty_core(self):
-        result = self.shell("core")
-        self.assertNotEqual(result.returncode, 0, "Application-only current export must not borrow stale Core coverage")
-        self.assertIn(CORE_LABEL + ": no source files found in coverage report", result.stdout + result.stderr)
+    def test_shell_rejects_empty_application(self):
+        result = self.shell("application")
+        self.assertNotEqual(result.returncode, 0, "Dependency-only current export must not borrow stale application coverage")
+        self.assertIn(APP_LABEL + ": no source files found in coverage report", result.stdout + result.stderr)
 
     def test_shell_rejects_outside_build_path_without_deletion(self):
         outside = self.root / "outside-coverage/codecov"
@@ -343,7 +346,7 @@ class ShellTests(unittest.TestCase):
 
 class EnvironmentTests(unittest.TestCase):
     def fixture(self):
-        fixture = ShellTests("test_shell_exports_current_root_shared_inventory_not_alternative_reports")
+        fixture = ShellTests("test_shell_exports_current_root_inventory_not_alternative_reports")
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         return fixture
@@ -378,8 +381,7 @@ class EnvironmentTests(unittest.TestCase):
             "fixture.pyc", "fixture.profraw", "fixture.profdata", "fixture.app/Contents/fixture",
             "fixture.dmg", "fixture.wav", "fixture.p12", "fixture.mobileprovision",
         )
-        cases = [(prefix + product, 0) for prefix in ("", "Vendor/entrevoix-shared/")
-                 for product in products]
+        cases = [(product, 0) for product in products]
         cases.extend((path, 0) for path in (
             ".opencode/work/fixture/contract.md", ".opencode/session/fixture.json"))
         cases.extend((path, 1) for path in (
@@ -458,9 +460,7 @@ def gate_snapshot():
 def gate_sequence():
     commands = (
         "swift package resolve",
-        "swift package --package-path Vendor/entrevoix-shared resolve",
         "swift build -Xswiftc -warnings-as-errors",
-        "swift build --package-path Vendor/entrevoix-shared -Xswiftc -warnings-as-errors",
         "swift test -Xswiftc -warnings-as-errors --filter FoundationContractsTests",
         "python3 Scripts/test-coverage.py",
         "./Scripts/check-coverage.sh",

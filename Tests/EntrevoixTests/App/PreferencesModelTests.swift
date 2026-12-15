@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 @testable import Entrevoix
-import EntrevoixCore
+import EntrevoixKit
 
 final class PreferencesStoreTests: XCTestCase {
     @MainActor

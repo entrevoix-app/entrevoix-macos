@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
-import EntrevoixCore
+import EntrevoixKit
 
 @main
 struct EntrevoixApp: App {

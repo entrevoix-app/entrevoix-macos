@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 @testable import Entrevoix
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 
 final class CloudSyncJournalTests: XCTestCase {
     private let journalKey = "entrevoix.cloud-sync-journal.v1"
