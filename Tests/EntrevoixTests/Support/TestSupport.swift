@@ -321,30 +321,6 @@ final class MemoryKeychainAccess: CodexKeychainAccessing, EntrevoixAppleKit.Keyc
     }
 }
 
-actor HTTPStub: HTTPTransporting {
-    typealias Handler = @Sendable (URLRequest) throws -> (Data, URLResponse)
-
-    private let handler: Handler
-    private(set) var requests: [URLRequest] = []
-
-    init(handler: @escaping Handler) {
-        self.handler = handler
-    }
-
-    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        requests.append(request)
-        return try handler(request)
-    }
-}
-
-func response(
-    url: URL = URL(string: "https://example.com")!,
-    status: Int = 200,
-    data: Data = Data()
-) -> (Data, URLResponse) {
-    (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
-}
-
 func appTemporaryFile(contents: Data = Data("audio".utf8)) throws -> URL {
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("entrevoix-app-tests-\(UUID().uuidString)")

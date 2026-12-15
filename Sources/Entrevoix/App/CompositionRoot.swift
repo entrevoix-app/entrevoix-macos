@@ -87,7 +87,6 @@ enum CompositionRoot {
             logger: logStore
         )
         let permissions = SystemPermissionProvider()
-        let transport = SafeNetworkSession()
         // The only Codex account: settings and dictation cleanup share its credentials cache.
         let codexAccount = CodexAccount(store: CodexSecretStore(), browser: CodexBrowserAuthorization())
         let textDelivery = TextDelivery()
@@ -136,7 +135,7 @@ enum CompositionRoot {
             recordingsFolderOpener: recordingArchive,
             keychain: KeychainStore(legacyService: LegacyMurmureMigration.legacyKeychainService),
             codexAccount: codexAccount,
-            modelCatalog: RemoteModelCatalogClient(transport: transport),
+            modelCatalog: FFIModelCatalog(),
             audioCaptureTrimmingResources: audioCaptureTrimmingResources,
             providerAlerts: QueuedProviderAlertPresenter(),
             hotkeys: HotkeyService(),

@@ -8,6 +8,7 @@ import EntrevoixKit
 /// most recent one, unless `reply` answers them all.
 actor TranscriptionServerStub {
     struct Call: Sendable {
+        let target: String?
         let model: String?
         let prompt: String?
         let language: String?
@@ -46,6 +47,11 @@ actor TranscriptionServerStub {
 
     func succeed(with text: String) {
         let body = (try? JSONSerialization.data(withJSONObject: ["text": text])) ?? Data()
+        respond(status: "200 OK", body: body)
+    }
+
+    /// Answers the most recent request with a raw JSON body, such as a model catalogue.
+    func succeed(json body: Data) {
         respond(status: "200 OK", body: body)
     }
 
@@ -102,6 +108,7 @@ actor TranscriptionServerStub {
             return text[start.upperBound...].components(separatedBy: end).first
         }
         calls.append(Call(
+            target: value(after: " ", until: " "),
             model: value(after: "name=\"model\"\r\n\r\n", until: "\r\n"),
             prompt: value(after: "name=\"prompt\"\r\n\r\n", until: "\r\n"),
             language: value(after: "name=\"language\"\r\n\r\n", until: "\r\n"),
