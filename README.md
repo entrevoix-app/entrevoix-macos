@@ -191,9 +191,9 @@ saved shortcuts remain active after relaunching the app.
 
 Milestone J8 provides the current Swift 6 app targeting macOS 26. The app uses a
 lightweight hexagonal architecture: its `Entrevoix` executable target depends on
-the exact tagged `EntrevoixCore`, `EntrevoixOpenAIAdapters`, and
-`EntrevoixAppleAdapters` products from `entrevoix-shared`. Its macOS presentation
-and system-integration adapters remain local to this repository.
+the exact tagged `EntrevoixKit`, `EntrevoixAppleKit`, and `EntrevoixFFI` products
+from `entrevoix-core`, which runs the domain and application logic in Rust. Its
+macOS presentation and system-integration adapters remain local to this repository.
 
 The current implementation includes the complete dictation flow, provider
 configuration, optional text cleanup, clipboard and Accessibility delivery,

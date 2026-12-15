@@ -40,16 +40,15 @@ Before rebuilding the development `.app`, `run-app.sh` stops every running Entre
 
 ## Hexagonal architecture and package structure
 
-Entrevoix uses a lightweight hexagonal architecture while intentionally retaining two
-production SwiftPM targets. The targets provide the module boundary; folders make
-the four logical layers explicit:
+Entrevoix uses a lightweight hexagonal architecture. Domain and application logic
+lives in the Rust `entrevoix-core` package, which this app depends on at an exact
+version and which ships three SwiftPM products: `EntrevoixFFI` (the statically
+linked Rust core and its generated bindings), `EntrevoixKit` (Foundation-only
+values, ports, and FFI-backed coordinator shells), and `EntrevoixAppleKit` (Apple
+adapters such as Keychain and UserDefaults). This repository keeps one production
+target whose folders make the remaining layers explicit:
 
 ```text
-Sources/EntrevoixCore/
-  Domain/                 # pure entities, value objects, rules, errors, migrations
-  Application/            # use cases, orchestration, application state snapshots
-    Ports/                # outbound technical boundaries
-
 Sources/Entrevoix/
   App/                    # @main, scenes, composition root, global configuration
   Presentation/           # SwiftUI views, @Observable stores, AppKit presentation
@@ -59,11 +58,10 @@ Sources/Entrevoix/
 
 Dependencies always point inward: `Presentation -> Application -> Domain`;
 `Adapters -> Application / Domain`; and `App` is the only layer permitted to
-assemble all layers. `EntrevoixCore` must not import SwiftUI, Observation, AppKit,
-AVFoundation, Security, URLSession, or any other UI/platform/technical framework.
-Foundation and Swift Concurrency are permitted there. Do not add a third target
-unless a subsystem has an independently managed lifecycle, meaningful reuse, or a
-genuine independent dependency boundary.
+assemble all layers. Business rules belong in `entrevoix-core`, not in this app;
+`EntrevoixKit` stays free of UI and platform frameworks. Do not add a second app
+target unless a subsystem has an independently managed lifecycle, meaningful reuse,
+or a genuine independent dependency boundary.
 
 SwiftUI is an incoming adapter. Views are declarative and thin: they render state,
 collect input, and make a single call to an injected Store. Feature Stores are
@@ -82,13 +80,12 @@ including the listening indicator, belong under `Presentation/`.
 
 ## Package structure
 
-- `Sources/EntrevoixCore/` — reusable `Domain` and `Application` code plus outbound ports. It has no UI or concrete infrastructure dependency.
+- `EntrevoixKit`, `EntrevoixAppleKit`, and `EntrevoixFFI` — domain, application, and Apple adapter code from the `entrevoix-core` package. Change them in that repository, then bump the pin here.
 - `Sources/Entrevoix/` — executable target containing the app composition, presentation Stores/views, and live adapters.
   - `App/` — `EntrevoixApp`, `CompositionRoot`, `AppEnvironment`, scene wiring, diagnostics, and localization.
   - `Presentation/` — menu bar, settings, onboarding, logs, listening indicator, error adaptation, and observable Stores.
   - `Adapters/` — Accessibility, audio, cleanup, delivery, hotkeys, networking, persistence, Keychain, system services, and transcription implementations.
   - `Resources/` — `Localizable.xcstrings` and `InfoPlist.xcstrings`.
-- `Tests/EntrevoixCoreTests/` — domain and coordinator tests.
 - `Tests/EntrevoixTests/` — application, localization, feature, and infrastructure tests.
 - `Configuration/Info.plist` — bundle identity, menu-bar mode, microphone usage text, Sparkle configuration, and supported localizations.
 - `Configuration/Entrevoix.entitlements` — signing entitlements; the app is currently distributed outside the App Sandbox.
@@ -104,7 +101,7 @@ including the listening indicator, belong under `Presentation/`.
 - Feature Stores own UI orchestration such as hotkey semantics, live language changes, permission refreshes, feedback sounds, and indicator transitions. Do not allow a connection test and dictation to run together.
 - Core dependencies enter through application dependency values and ports. Add a port only for a real external boundary, not merely because a test needs a double.
 - UI-facing types and all adapters touching AppKit, Accessibility, pasteboard, hotkeys, windows, or permissions stay on `@MainActor`. Domain values crossing concurrency boundaries must be `Sendable`.
-- Coordinator lifecycle callbacks drive presentation effects. Keep the indicator and sounds outside `EntrevoixCore`; the core should not know about panels, AppKit, or localized labels.
+- Coordinator lifecycle callbacks drive presentation effects. Keep the indicator and sounds outside `entrevoix-core`; the core should not know about panels, AppKit, or localized labels.
 
 ## Platform lessons and invariants
 
@@ -145,6 +142,7 @@ including the listening indicator, belong under `Presentation/`.
 
 ## Dependencies
 
+- `entrevoix-core` 0.2.0, exact and tracked in `Package.resolved`.
 - `KeyboardShortcuts` 1.10.0, exact and tracked in `Package.resolved`.
 - `Sparkle` 2.9.5, exact and tracked in `Package.resolved`.
 - Networking and audio use Apple frameworks; do not add a third-party HTTP or recording layer without a concrete need.
@@ -154,7 +152,7 @@ When changing dependencies, preserve exact pinning unless the task explicitly ca
 ## Testing and change discipline
 
 - CI treats warnings as errors and runs on `macos-26`.
-- `./Scripts/check-coverage.sh` enforces 85% line coverage for `EntrevoixCore` and 80% for selected testable application/infrastructure logic.
+- `./Scripts/check-coverage.sh` enforces 80% line coverage for selected testable application/infrastructure logic. Until `entrevoix-core` CI gates its Swift coverage, it also runs the pinned checkout's tests and enforces 85% for `EntrevoixKit`.
 - Prefer deterministic protocol-backed tests over live microphone, network, Keychain UI, Accessibility prompts, global events, or sleeps. Inject clocks/sleep and use spies/fakes already present in test support.
 - Add regression tests for state transitions, cancellation, stale sessions, secret/log redaction, preference decoding, localization keys, AX focus variants, secure-field fallback, web-editor paste, and indicator task/position behavior when those areas change.
 - Interactive validation is still required for macOS integration: global key down/up in background apps, microphone and Accessibility prompts, caret placement across native/Chromium/Electron apps, sound feedback, launch at login, and Sparkle update UI.
