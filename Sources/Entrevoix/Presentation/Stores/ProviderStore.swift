@@ -141,13 +141,14 @@ final class ProviderStore {
 
     /// Abandons a pending login, then shows what the Keychain actually holds.
     func cancelCodexConnection() {
+        guard codexConnectionState == .connecting else { return }
         authenticationTask?.cancel()
         authenticationTask = nil
         refreshCodexConnectionState()
     }
 
     func disconnectCodex() {
-        startCodexOperation(state: .connecting) { [codexAccount] in
+        startCodexOperation(state: .disconnecting) { [codexAccount] in
             try await codexAccount.disconnect()
             return .disconnected
         }
@@ -155,7 +156,7 @@ final class ProviderStore {
 
     func removeCodexProvider() {
         guard preferences.provider(for: .codex) != nil else { return }
-        startCodexOperation(state: .connecting) { [codexAccount] in
+        startCodexOperation(state: .disconnecting) { [codexAccount] in
             try await codexAccount.disconnect()
             return .disconnected
         } onSuccess: { [weak self] in

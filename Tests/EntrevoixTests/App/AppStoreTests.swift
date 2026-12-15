@@ -186,6 +186,29 @@ final class AppStoreTests: XCTestCase {
         XCTAssertTrue(access.upserts.isEmpty)
     }
 
+    /// The core cannot abort a disconnect, so Cancel must not drop the catalogue removal that follows it.
+    @MainActor
+    func testCancelDoesNotInterruptCodexDisconnectOrRemoval() async {
+        let account = CodexAccountSpy()
+        let context = makeContext(codexAccount: account)
+        context.model.addCodexProvider()
+        context.model.setTTTProvider(.codex)
+        context.model.connectCodex()
+        await appWaitUntil("Codex connection") { context.model.codexConnectionState == .connected }
+
+        context.model.disconnectCodex()
+        XCTAssertEqual(context.model.codexConnectionState, .disconnecting)
+        context.model.cancelCodexConnection()
+        await appWaitUntil("Codex disconnection") { context.model.codexConnectionState == .disconnected }
+
+        context.model.removeCodexProvider()
+        XCTAssertEqual(context.model.codexConnectionState, .disconnecting)
+        context.model.cancelCodexConnection()
+        await appWaitUntil("Codex provider removal") { context.model.preferences.provider(for: .codex) == nil }
+        XCTAssertNil(context.model.preferences.selectedTTTProviderID)
+        XCTAssertFalse(account.calls.contains("cancelConnect"))
+    }
+
     @MainActor
     func testCodexFailuresLogOnlyTheCoreLogMessage() async {
         let account = CodexAccountSpy()

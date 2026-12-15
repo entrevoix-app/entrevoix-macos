@@ -439,6 +439,11 @@ private struct CodexProviderEditor: View {
                 Spacer()
                 Button(text("action.cancel", "Cancel"), action: model.cancelCodexConnection).buttonStyle(.bordered)
             }
+        case .disconnecting:
+            HStack {
+                ProgressView()
+                Text(text("codex.disconnecting", "Disconnecting from ChatGPT…"))
+            }
         case .connected:
             HStack {
                 Label(text("codex.connected", "Connected"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
