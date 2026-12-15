@@ -20,17 +20,15 @@ for probe in \
     fi
 done
 
-# shortcut: core's EntrevoixKit tests run here until entrevoix-core CI gates them at 85%; drop after the pin bump.
-# The core checkout builds in a root .build scratch path so the SwiftPM-managed checkout stays clean.
-packages=("$repository_root" "$repository_root/.build/checkouts/entrevoix-core")
-scratches=("$repository_root/.build" "$repository_root/.build/core-coverage")
+# EntrevoixKit coverage belongs to entrevoix-core CI; this package keeps the 80% application gate.
+packages=("$repository_root")
 bins=()
 coverage_directories=()
-for index in "${!packages[@]}"; do
-    bin="$(swift build --package-path "${packages[$index]}" --scratch-path "${scratches[$index]}" --show-bin-path)"
-    coverage="$(python3 - "${scratches[$index]}" "$bin" <<'PY'
+for package in "${packages[@]}"; do
+    bin="$(swift build --package-path "$package" --show-bin-path)"
+    coverage="$(python3 - "$package" "$bin" <<'PY'
 import pathlib, sys
-build = pathlib.Path(sys.argv[1]).resolve()
+build = (pathlib.Path(sys.argv[1]) / '.build').resolve()
 coverage = (pathlib.Path(sys.argv[2]) / 'codecov').resolve()
 if build not in coverage.parents:
     sys.exit(f'Coverage directory outside package .build: {coverage}')
@@ -45,7 +43,6 @@ for coverage in "${coverage_directories[@]}"; do
     rm -rf -- "$coverage"
 done
 swift test --enable-code-coverage -Xswiftc -warnings-as-errors
-swift test --package-path "${packages[1]}" --scratch-path "${scratches[1]}" --enable-code-coverage -Xswiftc -warnings-as-errors
 
 audit="$repository_root/.build/audit-coverage"
 mkdir -p "$audit"
