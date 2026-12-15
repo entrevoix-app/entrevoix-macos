@@ -175,6 +175,10 @@ final class AppStore {
         providerStore.connectCodex()
     }
 
+    func cancelCodexConnection() {
+        providerStore.cancelCodexConnection()
+    }
+
     func disconnectCodex() {
         providerStore.disconnectCodex()
     }

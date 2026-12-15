@@ -1,32 +1,67 @@
 import Foundation
 import XCTest
+import EntrevoixFFI
 import EntrevoixKit
 @testable import EntrevoixAppleKit
 @testable import Entrevoix
 
 final class KeychainStoreTests: XCTestCase {
 
-    func testCodexCredentialVaultUsesDedicatedKeychainItemAndDeletesIt() async throws {
+    func testCodexSecretStoreKeepsTheCredentialsInTheirOwnKeychainItem() throws {
         let access = MemoryKeychainAccess()
-        let vault = CodexCredentialVault(access: access)
-        let credentials = CodexCredentials(
-            accessToken: "access-secret",
-            refreshToken: "refresh-secret",
-            expiresAt: .distantFuture,
-            accountID: "account",
-            computeResidency: "eu"
-        )
+        let store = CodexSecretStore(access: access)
+        let id = codexCredentialsSecretId()
+        let json = #"{"accessToken":"access-secret","refreshToken":"refresh-secret","expiresAt":1}"#
 
-        try await vault.saveCodexCredentials(credentials)
-        let restored = try await vault.readCodexCredentials()
-        XCTAssertEqual(restored, credentials)
-        XCTAssertTrue(access.upserts.contains { $0.1 == "codex-oauth" })
+        XCTAssertEqual(try store.read(ids: [id]), [:])
+        try store.save(secrets: [id: json])
+        XCTAssertEqual(access.data(service: "com.d9beuD.Entrevoix", account: "codex-oauth"), Data(json.utf8))
+        XCTAssertEqual(try store.read(ids: [id]), [id: json])
+        XCTAssertEqual(try store.read(ids: [UUID().uuidString]), [:])
 
-        try await vault.saveCodexCredentials(nil)
-        let removed = try await vault.readCodexCredentials()
-        XCTAssertNil(removed)
-        XCTAssertTrue(access.deletes.contains { $0.1 == "codex-oauth" })
+        try store.save(secrets: [:])
+        XCTAssertNil(access.data(service: "com.d9beuD.Entrevoix", account: "codex-oauth"))
+        XCTAssertTrue(access.upserts.allSatisfy { $0 == ("com.d9beuD.Entrevoix", "codex-oauth") })
+        XCTAssertTrue(access.deletes.allSatisfy { $0 == ("com.d9beuD.Entrevoix", "codex-oauth") })
     }
+
+    func testCodexSecretStoreReportsKeychainFailuresWithoutSecrets() {
+        let access = MemoryKeychainAccess()
+        let store = CodexSecretStore(access: access)
+        let id = codexCredentialsSecretId()
+        let expected = EntrevoixFFI.EntrevoixError.Failed(message: .codexConnectionFailed, logMessage: "Keychain error (-25293).")
+        access.readError = CodexKeychainError.unexpectedStatus(-25293)
+        access.upsertError = CodexKeychainError.unexpectedStatus(-25293)
+        access.deleteError = CodexKeychainError.unexpectedStatus(-25293)
+
+        XCTAssertThrowsError(try store.read(ids: [id])) { XCTAssertEqual($0 as? EntrevoixFFI.EntrevoixError, expected) }
+        XCTAssertThrowsError(try store.save(secrets: [id: "refresh-secret"])) { XCTAssertEqual($0 as? EntrevoixFFI.EntrevoixError, expected) }
+        access.deleteError = URLError(.unknown)
+        XCTAssertThrowsError(try store.save(secrets: [:])) {
+            XCTAssertEqual($0 as? EntrevoixFFI.EntrevoixError, .Failed(message: .codexConnectionFailed, logMessage: "Keychain error."))
+        }
+    }
+
+    /// Acceptance: a Keychain item written by earlier releases reads as connected, and
+    /// disconnecting deletes only that item.
+    func testCodexAccountReadsTheSwiftWrittenItemAndDisconnectDeletesOnlyIt() async throws {
+        let access = MemoryKeychainAccess()
+        // Byte copy of entrevoix-core tests/fixtures/codex_credentials.json.
+        let fixture = #"{"expiresAt":800000000.125,"refreshToken":"fake-refresh-token","accountID":"fake-account","computeResidency":"us","accessToken":"fake-access-token"}"#
+        access.seed(Data(fixture.utf8), service: "com.d9beuD.Entrevoix", account: "codex-oauth")
+        access.seed(Data(#"{"00000000-0000-0000-0000-000000000001":"api-key"}"#.utf8), service: "com.d9beuD.Entrevoix", account: "api-keys")
+        let account = CodexAccount(store: CodexSecretStore(access: access), browser: UnusedCodexBrowser())
+
+        let connected = try await account.isConnected()
+        XCTAssertTrue(connected)
+        XCTAssertTrue(access.upserts.isEmpty)
+        try await account.disconnect()
+        let disconnected = try await account.isConnected()
+        XCTAssertFalse(disconnected)
+        XCTAssertEqual(access.deletes.map(\.1), ["codex-oauth"])
+        XCTAssertNotNil(access.data(service: "com.d9beuD.Entrevoix", account: "api-keys"))
+    }
+
     private let service = "EntrevoixTests"
 
     func testSaveReadFilterUpdateAndDelete() throws {
@@ -108,5 +143,11 @@ final class KeychainStoreTests: XCTestCase {
         let deleteAccess = MemoryKeychainAccess()
         deleteAccess.deleteError = KeychainStoreError.unexpectedStatus(-25300)
         XCTAssertThrowsError(try KeychainStore(service: service, legacyService: nil, access: deleteAccess).save([:]))
+    }
+}
+
+private final class UnusedCodexBrowser: CodexAuthorizationBrowser {
+    func authorize(authorizationUrl: String, expectedState: String) async throws -> String {
+        throw CodexAuthorizationFailure.Unexpected
     }
 }

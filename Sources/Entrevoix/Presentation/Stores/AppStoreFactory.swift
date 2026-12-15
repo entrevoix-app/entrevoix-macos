@@ -8,7 +8,7 @@ enum AppStoreFactory {
         initialPreferencesAreFresh: Bool = false
     ) -> AppStore {
         let preferencesModel = PreferencesStore(preferencesStore: dependencies.preferencesStore, keychain: dependencies.keychain, initialPreferences: initialPreferences, secretMigrationCopies: dependencies.secretMigrationCopies, coreSnapshot: dependencies.preferencesSnapshot, coreSecrets: dependencies.coreSecrets)
-        let providerStore = ProviderStore(preferencesStore: preferencesModel, modelCatalog: dependencies.modelCatalog, codexCredentialsStore: dependencies.codexCredentials, codexAuthenticator: dependencies.codexAuthenticator, audioCaptureTrimmingResources: dependencies.audioCaptureTrimmingResources, logStore: dependencies.logStore, initialPreferencesAreFresh: initialPreferencesAreFresh)
+        let providerStore = ProviderStore(preferencesStore: preferencesModel, modelCatalog: dependencies.modelCatalog, codexAccount: dependencies.codexAccount, audioCaptureTrimmingResources: dependencies.audioCaptureTrimmingResources, logStore: dependencies.logStore, initialPreferencesAreFresh: initialPreferencesAreFresh)
         let permissionsModel = PermissionsStore(provider: dependencies.permissions)
         let lifecycle = CloudSyncLifecycleStore(preferencesModel: preferencesModel, cleanupLibraryCloudSync: dependencies.cleanupLibraryCloudSync, dictationDictionaryCloudSync: dependencies.dictationDictionaryCloudSync)
         let promptLibrary = PromptLibraryStore(preferencesModel: preferencesModel, exportReader: dependencies.cleanupPromptExportReader, commitLibrary: { [weak lifecycle] in lifecycle?.commitCleanupLibrary($0) })

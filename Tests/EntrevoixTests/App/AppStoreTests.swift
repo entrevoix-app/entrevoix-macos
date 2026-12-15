@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import EntrevoixFFI
 @testable import EntrevoixKit
 @testable import Entrevoix
 
@@ -144,26 +145,18 @@ final class AppStoreTests: XCTestCase {
 
     @MainActor
     func testCodexConnectionLifecyclePersistsAndRemovesCredentialsBeforeProvider() async {
-        let credentials = CodexCredentials(
-            accessToken: "access",
-            refreshToken: "refresh",
-            expiresAt: .distantFuture
-        )
-        let credentialStore = CodexCredentialStoreSpy()
-        let authenticator = CodexAuthenticatorSpy(result: .success(credentials))
-        let context = makeContext(codexCredentials: credentialStore, codexAuthenticator: authenticator)
+        let account = CodexAccountSpy()
+        let context = makeContext(codexAccount: account)
 
         context.model.addCodexProvider()
         context.model.setTTTProvider(.codex)
         context.model.connectCodex()
         await appWaitUntil("Codex connection") { context.model.codexConnectionState == .connected }
-        let connectedValues = await credentialStore.saved
-        XCTAssertEqual(connectedValues.last!, credentials)
+        XCTAssertEqual(account.calls.last, "connect")
 
         context.model.disconnectCodex()
         await appWaitUntil("Codex disconnection") { context.model.codexConnectionState == .disconnected }
-        let disconnectedValues = await credentialStore.saved
-        XCTAssertNil(disconnectedValues.last!)
+        XCTAssertEqual(account.calls.last, "disconnect")
 
         context.model.connectCodex()
         await appWaitUntil("Codex reconnection") { context.model.codexConnectionState == .connected }
@@ -171,8 +164,37 @@ final class AppStoreTests: XCTestCase {
         await appWaitUntil("Codex provider removal") { context.model.preferences.provider(for: .codex) == nil }
         XCTAssertNil(context.model.preferences.selectedTTTProviderID)
         XCTAssertFalse(context.model.preferences.cleanupEnabled)
-        let removedValues = await credentialStore.saved
-        XCTAssertNil(removedValues.last!)
+        XCTAssertEqual(account.calls.last, "disconnect")
+    }
+
+    /// Acceptance: cancelling a login still waiting for the browser ends disconnected,
+    /// releases the browser and stores nothing.
+    @MainActor
+    func testCancellingAPendingCodexLoginEndsDisconnectedAndSavesNothing() async {
+        let access = MemoryKeychainAccess()
+        let browser = PendingCodexBrowser()
+        let context = makeContext(codexAccount: CodexAccount(store: CodexSecretStore(access: access), browser: browser))
+
+        context.model.addCodexProvider()
+        await appWaitUntil("Codex state read") { context.model.codexConnectionState == .disconnected }
+        context.model.connectCodex()
+        XCTAssertEqual(context.model.codexConnectionState, .connecting)
+        await appWaitUntil("Codex login started") { browser.state.started }
+        context.model.cancelCodexConnection()
+        await appWaitUntil("Codex login cancelled") { context.model.codexConnectionState == .disconnected }
+        await appWaitUntil("Browser released") { browser.state.cancelled }
+        XCTAssertTrue(access.upserts.isEmpty)
+    }
+
+    @MainActor
+    func testCodexFailuresLogOnlyTheCoreLogMessage() async {
+        let account = CodexAccountSpy()
+        account.failure = .Failed(message: .codexConnectionFailed, logMessage: "Codex OAuth callback timed out.")
+        let context = makeContext(codexAccount: account)
+
+        context.model.connectCodex()
+        await appWaitUntil("Codex failure") { context.model.codexConnectionState == .failed }
+        XCTAssertTrue(context.model.logStore.entries.contains { $0.message == "Error: Codex OAuth callback timed out." })
     }
 
     @MainActor
@@ -1298,8 +1320,7 @@ final class AppStoreTests: XCTestCase {
         modelCatalog: any RemoteModelDiscovering = ModelCatalogSpy(),
         audioCaptureTrimmingResources: any AudioCaptureTrimmingResourceManaging = UnavailableAudioCaptureTrimmingResourceManager(),
         cleanupPromptExportReader: any CleanupPromptExportReading = PromptLibraryExportReaderSpy(result: .failure(.unreadableFile)),
-        codexCredentials: any CodexCredentialsStoring & CodexAccessTokenProviding = CodexCredentialStoreSpy(),
-        codexAuthenticator: any CodexAuthenticating = CodexAuthenticatorSpy(),
+        codexAccount: any CodexAccountProtocol = CodexAccountSpy(),
         recordingRetentionPreferences: any RecordingRetentionPreferencesStoring = RecordingRetentionPreferencesStoreSpy(deleteAudioAfterTranscription: true),
         recordingsFolderOpener: any RecordingsFolderOpening = RecordingsFolderOpenerSpy(),
         preservesEmptyProviderCatalog: Bool = false,
@@ -1350,8 +1371,7 @@ final class AppStoreTests: XCTestCase {
             recordingRetention: recordingRetention,
             recordingsFolderOpener: recordingsFolderOpener,
             keychain: secretStore,
-            codexCredentials: codexCredentials,
-            codexAuthenticator: codexAuthenticator,
+            codexAccount: codexAccount,
             modelCatalog: modelCatalog,
             audioCaptureTrimmingResources: audioCaptureTrimmingResources,
             hotkeys: hotkeys,
@@ -1429,34 +1449,40 @@ private struct PromptLibraryExportReaderSpy: CleanupPromptExportReading {
     }
 }
 
-private actor CodexCredentialStoreSpy: CodexCredentialsStoring, CodexAccessTokenProviding {
-    var current: CodexCredentials?
-    private(set) var saved: [CodexCredentials?] = []
+/// Records the account calls in order; `connect` succeeds unless `failure` is set.
+private final class CodexAccountSpy: CodexAccountProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    private var connected = false
+    var failure: EntrevoixFFI.EntrevoixError?
 
-    func readCodexCredentials() async throws -> CodexCredentials? { current }
-    func saveCodexCredentials(_ credentials: CodexCredentials?) async throws {
-        current = credentials
-        saved.append(credentials)
-    }
-    func validCredentials() async throws -> CodexCredentials {
-        guard let current else { throw CodexCredentialStoreError.missing }
-        return current
-    }
+    var calls: [String] { lock.withLock { recorded } }
 
-    private enum CodexCredentialStoreError: Error { case missing }
+    func cancelConnect() { lock.withLock { recorded.append("cancelConnect") } }
+    func connect() async throws {
+        if let failure { throw failure }
+        lock.withLock { recorded.append("connect"); connected = true }
+    }
+    func disconnect() async throws { lock.withLock { recorded.append("disconnect"); connected = false } }
+    func isConnected() async throws -> Bool { lock.withLock { connected } }
 }
 
-@MainActor
-private final class CodexAuthenticatorSpy: CodexAuthenticating {
-    var result: Result<CodexCredentials, any Error>
+/// Never answers until its task is cancelled, as when the user abandons the browser.
+private final class PendingCodexBrowser: CodexAuthorizationBrowser {
+    struct State { var started = false; var cancelled = false }
+    private let lock = NSLock()
+    nonisolated(unsafe) private var current = State()
 
-    init(result: Result<CodexCredentials, any Error> = .failure(CodexAuthenticatorError.unavailable)) {
-        self.result = result
+    var state: State { lock.withLock { current } }
+
+    func authorize(authorizationUrl: String, expectedState: String) async throws -> String {
+        lock.withLock { current.started = true }
+        do { try await Task.sleep(for: .seconds(3_600)) } catch {
+            lock.withLock { current.cancelled = true }
+            throw CodexAuthorizationFailure.Cancelled
+        }
+        throw CodexAuthorizationFailure.CallbackTimedOut
     }
-
-    func connect() async throws -> CodexCredentials { try result.get() }
-
-    private enum CodexAuthenticatorError: Error { case unavailable }
 }
 
 private actor ModelCatalogSpy: RemoteModelDiscovering {

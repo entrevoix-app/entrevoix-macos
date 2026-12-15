@@ -1,5 +1,6 @@
 import Foundation
 import EntrevoixAppleKit
+import class EntrevoixFFI.CodexAccount
 import EntrevoixKit
 
 @MainActor
@@ -87,7 +88,8 @@ enum CompositionRoot {
         )
         let permissions = SystemPermissionProvider()
         let transport = SafeNetworkSession()
-        let codexCredentials = CodexCredentialVault()
+        // The only Codex account: settings and dictation cleanup share its credentials cache.
+        let codexAccount = CodexAccount(store: CodexSecretStore(), browser: CodexBrowserAuthorization())
         let textDelivery = TextDelivery()
         let audioCaptureTrimmer = AppleSpeechAudioCaptureTrimmer()
         let audioCaptureTrimmingResources = AppleSpeechAudioCaptureTrimmingResourceManager()
@@ -110,7 +112,8 @@ enum CompositionRoot {
                 secrets: coreSecrets,
                 uploadEncoder: uploadEncoder,
                 localSpeech: localSpeech,
-                localCleanup: localCleanup
+                localCleanup: localCleanup,
+                codex: codexAccount
             )
         }
         let coordinator = DictationCoordinator(dependencies: dependencies(recorder: dictationAudioRecorder))
@@ -132,8 +135,7 @@ enum CompositionRoot {
             recordingRetention: recordingRetention,
             recordingsFolderOpener: recordingArchive,
             keychain: KeychainStore(legacyService: LegacyMurmureMigration.legacyKeychainService),
-            codexCredentials: codexCredentials,
-            codexAuthenticator: CodexBrowserAuthenticator(),
+            codexAccount: codexAccount,
             modelCatalog: RemoteModelCatalogClient(transport: transport),
             audioCaptureTrimmingResources: audioCaptureTrimmingResources,
             providerAlerts: QueuedProviderAlertPresenter(),

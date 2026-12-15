@@ -1,4 +1,6 @@
 import Foundation
+import protocol EntrevoixFFI.CodexAccountProtocol
+import enum EntrevoixFFI.EntrevoixError
 import EntrevoixKit
 import Observation
 
@@ -8,8 +10,7 @@ final class ProviderStore {
     let preferencesStore: PreferencesStore
 
     private let modelCatalog: any RemoteModelDiscovering
-    private let codexCredentialsStore: any CodexCredentialsStoring
-    private let codexAuthenticator: any CodexAuthenticating
+    private let codexAccount: any CodexAccountProtocol
     private let audioCaptureTrimmingResources: any AudioCaptureTrimmingResourceManaging
     private let logStore: AppLogStore
     private let initialPreferencesAreFresh: Bool
@@ -30,16 +31,14 @@ final class ProviderStore {
     init(
         preferencesStore: PreferencesStore,
         modelCatalog: any RemoteModelDiscovering,
-        codexCredentialsStore: any CodexCredentialsStoring,
-        codexAuthenticator: any CodexAuthenticating,
+        codexAccount: any CodexAccountProtocol,
         audioCaptureTrimmingResources: any AudioCaptureTrimmingResourceManaging,
         logStore: AppLogStore,
         initialPreferencesAreFresh: Bool
     ) {
         self.preferencesStore = preferencesStore
         self.modelCatalog = modelCatalog
-        self.codexCredentialsStore = codexCredentialsStore
-        self.codexAuthenticator = codexAuthenticator
+        self.codexAccount = codexAccount
         self.audioCaptureTrimmingResources = audioCaptureTrimmingResources
         self.logStore = logStore
         self.initialPreferencesAreFresh = initialPreferencesAreFresh
@@ -128,25 +127,36 @@ final class ProviderStore {
     }
 
     func connectCodex() {
-        startCodexOperation(state: .connecting) { [codexAuthenticator, codexCredentialsStore] in
-            let credentials = try await codexAuthenticator.connect()
-            try Task.checkCancellation()
-            try await codexCredentialsStore.saveCodexCredentials(credentials)
+        startCodexOperation(state: .connecting) { [codexAccount] in
+            try await withTaskCancellationHandler {
+                // `onCancel` runs first when already cancelled; do not start a login then.
+                try Task.checkCancellation()
+                try await codexAccount.connect()
+            } onCancel: {
+                codexAccount.cancelConnect()
+            }
             return .connected
         }
     }
 
+    /// Abandons a pending login, then shows what the Keychain actually holds.
+    func cancelCodexConnection() {
+        authenticationTask?.cancel()
+        authenticationTask = nil
+        refreshCodexConnectionState()
+    }
+
     func disconnectCodex() {
-        startCodexOperation(state: .connecting) { [codexCredentialsStore] in
-            try await codexCredentialsStore.saveCodexCredentials(nil)
+        startCodexOperation(state: .connecting) { [codexAccount] in
+            try await codexAccount.disconnect()
             return .disconnected
         }
     }
 
     func removeCodexProvider() {
         guard preferences.provider(for: .codex) != nil else { return }
-        startCodexOperation(state: .connecting) { [codexCredentialsStore] in
-            try await codexCredentialsStore.saveCodexCredentials(nil)
+        startCodexOperation(state: .connecting) { [codexAccount] in
+            try await codexAccount.disconnect()
             return .disconnected
         } onSuccess: { [weak self] in
             self?.removeProviderEntry(.codex)
@@ -318,19 +328,19 @@ final class ProviderStore {
         let generation = UUID()
         authenticationGeneration = generation
         credentialStateTask?.cancel()
-        credentialStateTask = Task { [weak self, codexCredentialsStore] in
+        credentialStateTask = Task { [weak self, codexAccount] in
             do {
-                let credentials = try await codexCredentialsStore.readCodexCredentials()
+                let connected = try await codexAccount.isConnected()
                 try Task.checkCancellation()
                 guard let self, self.authenticationGeneration == generation else { return }
-                self.codexConnectionState = credentials == nil ? .disconnected : .connected
+                self.codexConnectionState = connected ? .connected : .disconnected
                 self.credentialStateTask = nil
-            } catch is CancellationError {
+            } catch where isCancellation(error) {
                 return
             } catch {
                 guard let self, self.authenticationGeneration == generation else { return }
                 self.codexConnectionState = .failed
-                self.logStore.log("Error: \(safeLogMessage(for: error))")
+                self.logStore.log("Error: \(codexLogMessage(for: error))")
                 self.credentialStateTask = nil
             }
         }
@@ -359,12 +369,12 @@ final class ProviderStore {
                 onSuccess()
                 self.codexConnectionState = finalState
                 self.authenticationTask = nil
-            } catch is CancellationError {
+            } catch where isCancellation(error) {
                 return
             } catch {
                 guard let self, self.authenticationGeneration == generation else { return }
                 self.codexConnectionState = .failed
-                self.logStore.log("Error: \(safeLogMessage(for: error))")
+                self.logStore.log("Error: \(codexLogMessage(for: error))")
                 self.authenticationTask = nil
             }
         }
@@ -379,4 +389,15 @@ final class ProviderStore {
         }
         preferencesStore.savePreferencesImmediately()
     }
+}
+
+/// The core reports a cancelled login as `.Cancelled`, which means the same as `CancellationError`.
+private func isCancellation(_ error: any Error) -> Bool {
+    error is CancellationError || (error as? EntrevoixFFI.EntrevoixError) == .Cancelled
+}
+
+/// The core's log message is the only part of its errors that is safe to log.
+private func codexLogMessage(for error: any Error) -> String {
+    if case EntrevoixFFI.EntrevoixError.Failed(_, let logMessage?) = error { return logMessage }
+    return safeLogMessage(for: error)
 }

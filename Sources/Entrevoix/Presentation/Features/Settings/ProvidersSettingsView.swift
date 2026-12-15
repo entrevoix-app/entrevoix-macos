@@ -433,7 +433,12 @@ private struct CodexProviderEditor: View {
         case .disconnected:
             Button(text("codex.connect", "Connect ChatGPT"), action: model.connectCodex).buttonStyle(.borderedProminent)
         case .connecting:
-            HStack { ProgressView(); Text(text("codex.connecting", "Connecting to ChatGPT…")) }
+            HStack {
+                ProgressView()
+                Text(text("codex.connecting", "Connecting to ChatGPT…"))
+                Spacer()
+                Button(text("action.cancel", "Cancel"), action: model.cancelCodexConnection).buttonStyle(.bordered)
+            }
         case .connected:
             HStack {
                 Label(text("codex.connected", "Connected"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
