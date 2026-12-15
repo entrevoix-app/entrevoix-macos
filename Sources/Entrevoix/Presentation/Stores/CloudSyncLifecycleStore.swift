@@ -33,7 +33,7 @@ final class CloudSyncLifecycleStore {
         dictationDictionaryCloudSync.onRemoteTerms = { [weak self] terms in
             guard let self else { return }
             var preferences = self.preferencesModel.preferences
-            preferences.dictationDictionary = AppPreferences.canonicalDictationDictionary(terms)
+            preferences.dictationDictionary = AppPreferences.normalizedDictationDictionary(terms)
             self.commitDictationDictionary(preferences, origin: .remote)
         }
     }
