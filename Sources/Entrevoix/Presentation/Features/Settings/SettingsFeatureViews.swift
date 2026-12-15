@@ -127,7 +127,7 @@ struct GeneralSettingsView: View {
                 KeyboardShortcuts.Recorder(EntrevoixLocalization.text("field.secondary_shortcut", defaultValue: "Secondary shortcut (optional):", locale: locale), name: .dictationSecondary)
                 Picker(EntrevoixLocalization.text("field.single_key_shortcut", defaultValue: "Single key:", locale: locale), selection: $singleKeyTrigger) {
                     ForEach(SingleKeyTrigger.allCases) { trigger in
-                        Text(EntrevoixLocalization.text("single_key.\(trigger.rawValue)", defaultValue: trigger.rawValue.capitalized, locale: locale)).tag(trigger)
+                        Text(trigger.title(locale: locale)).tag(trigger)
                     }
                 }
                 Text(EntrevoixLocalization.text(
@@ -1338,6 +1338,19 @@ private extension ProviderValidationIssue {
         case .missingModel: EntrevoixLocalization.text("validation.model_required", defaultValue: "A model is required.", locale: locale)
         case .missingHeaderName: EntrevoixLocalization.text("validation.header_required", defaultValue: "An authentication header name is required.", locale: locale)
         case .missingAPIKey: EntrevoixLocalization.text("validation.api_key_required", defaultValue: "An API key is required for this authentication mode.", locale: locale)
+        }
+    }
+}
+
+private extension SingleKeyTrigger {
+    func title(locale: Locale) -> String {
+        switch self {
+        case .off: EntrevoixLocalization.text("single_key.off", defaultValue: "Off", locale: locale)
+        case .control: EntrevoixLocalization.text("single_key.control", defaultValue: "Control (⌃)", locale: locale)
+        case .option: EntrevoixLocalization.text("single_key.option", defaultValue: "Option (⌥)", locale: locale)
+        case .command: EntrevoixLocalization.text("single_key.command", defaultValue: "Command (⌘)", locale: locale)
+        case .globe: EntrevoixLocalization.text("single_key.globe", defaultValue: "Globe (🌐 fn)", locale: locale)
+        case .dictation: EntrevoixLocalization.text("single_key.dictation", defaultValue: "Dictation (🎤)", locale: locale)
         }
     }
 }

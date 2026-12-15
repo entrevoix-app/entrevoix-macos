@@ -91,7 +91,7 @@ final class HotkeyServiceTests: XCTestCase {
         var state = SingleModifierPressState()
 
         XCTAssertEqual(state.modifiersChanged(to: .command, trigger: .command), .arm(token: 1))
-        state.otherInput()
+        XCTAssertFalse(state.otherInput(flags: .command, trigger: .command))
         XCTAssertFalse(state.holdElapsed(token: 1))
         XCTAssertEqual(state.modifiersChanged(to: [], trigger: .command), .none)
     }
@@ -107,6 +107,18 @@ final class HotkeyServiceTests: XCTestCase {
         XCTAssertEqual(state.modifiersChanged(to: .option, trigger: .option), .arm(token: 2))
         XCTAssertEqual(state.modifiersChanged(to: [], trigger: .option), .none)
         XCTAssertFalse(state.holdElapsed(token: 2))
+    }
+
+    func testOtherInputReleasesAPressWhoseModifierUpWasLost() {
+        var state = SingleModifierPressState()
+
+        XCTAssertEqual(state.modifiersChanged(to: .control, trigger: .control), .arm(token: 1))
+        XCTAssertTrue(state.holdElapsed(token: 1))
+        XCTAssertFalse(state.otherInput(flags: .control, trigger: .control))
+        XCTAssertTrue(state.isDown)
+        XCTAssertTrue(state.otherInput(flags: [], trigger: .control))
+        XCTAssertFalse(state.isDown)
+        XCTAssertEqual(state.modifiersChanged(to: .control, trigger: .control), .arm(token: 2))
     }
 
     func testModifierPressedWhileAnotherIsHeldDoesNotArm() {

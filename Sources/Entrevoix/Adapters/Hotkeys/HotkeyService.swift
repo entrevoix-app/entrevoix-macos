@@ -89,8 +89,13 @@ struct SingleModifierPressState {
         return .release
     }
 
-    mutating func otherInput() {
+    /// Any other key or click cancels a pending press. It also releases a press
+    /// whose modifier-up event was lost (secure input, screen lock).
+    mutating func otherInput(flags: NSEvent.ModifierFlags, trigger: NSEvent.ModifierFlags) -> Bool {
         armedToken = nil
+        guard isDown, !flags.contains(trigger) else { return false }
+        isDown = false
+        return true
     }
 
     mutating func holdElapsed(token: Int) -> Bool {
@@ -151,6 +156,8 @@ final class HotkeyService: HotkeyHandling {
     private var dictationShortcutPressState = DictationShortcutPressState()
     private var singleModifierPressState = SingleModifierPressState()
     private var singleKeyIsDown = false
+    private var singleKeyTrigger = SingleKeyTrigger.off
+    private var singleKeyMonitors: [Any] = []
 
     init() {
         // RegisterEventHotKey can fail silently when called while SwiftUI is still
@@ -187,26 +194,45 @@ final class HotkeyService: HotkeyHandling {
             self?.onEscape?()
         }
         updateEscapeRegistration(escapeRegistration.install())
-        installSingleKeyMonitors()
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applySingleKeyTrigger() }
+        }
+        applySingleKeyTrigger()
     }
 
-    private func installSingleKeyMonitors() {
+    /// Monitors exist only while a single key is chosen, so no keystroke is observed otherwise.
+    private func applySingleKeyTrigger() {
+        let trigger = SingleKeyTrigger.current
+        guard trigger != singleKeyTrigger else { return }
+        if singleKeyIsDown || singleModifierPressState.isDown {
+            handleDictationKeyUp(.singleKey)
+        }
+        singleKeyIsDown = false
+        singleModifierPressState = SingleModifierPressState()
+        singleKeyMonitors.forEach(NSEvent.removeMonitor)
+        singleKeyMonitors = []
+        singleKeyTrigger = trigger
+        guard trigger != .off else { return }
+
         let mask: NSEvent.EventTypeMask = [
             .flagsChanged, .keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown
         ]
         // Global monitors see other apps' events (Accessibility required);
         // the local one covers Entrevoix's own windows. Both run on main.
-        NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+        let global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             MainActor.assumeIsolated { self?.handleSingleKeyEvent(event) }
         }
-        NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+        let local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             MainActor.assumeIsolated { self?.handleSingleKeyEvent(event) }
             return event
         }
+        singleKeyMonitors = [global, local].compactMap { $0 }
     }
 
     private func handleSingleKeyEvent(_ event: NSEvent) {
-        let trigger = SingleKeyTrigger.current
+        let trigger = singleKeyTrigger
         if trigger == .dictation {
             handleDictationKeyEvent(event)
         } else if let flag = trigger.modifierFlag {
@@ -234,7 +260,9 @@ final class HotkeyService: HotkeyHandling {
     private func handleSingleModifierEvent(_ event: NSEvent, trigger: SingleKeyTrigger, flag: NSEvent.ModifierFlags) {
         guard event.type == .flagsChanged,
               trigger.keyCodes.contains(event.keyCode) || singleModifierPressState.isDown else {
-            singleModifierPressState.otherInput()
+            if singleModifierPressState.otherInput(flags: event.modifierFlags, trigger: flag) {
+                handleDictationKeyUp(.singleKey)
+            }
             return
         }
         switch singleModifierPressState.modifiersChanged(to: event.modifierFlags, trigger: flag) {
