@@ -61,6 +61,18 @@ if ! /usr/bin/otool -L "$executable_path" | /usr/bin/grep -Fq '@rpath/Sparkle.fr
     exit 1
 fi
 
+linked_libraries=$(/usr/bin/otool -L "$executable_path")
+if [[ "$linked_libraries" == *libentrevoix_ffi* ]]; then
+    print -u2 "Rust core must be statically linked, but Entrevoix links libentrevoix_ffi dynamically."
+    exit 1
+fi
+# Captured first: grep -q on a live nm pipe can SIGPIPE nm and trip pipefail.
+defined_symbols=$(/usr/bin/xcrun nm -U "$executable_path")
+if [[ "$defined_symbols" != *uniffi_entrevoix_ffi_* ]]; then
+    print -u2 "Entrevoix does not contain the statically linked Rust core (no uniffi_entrevoix_ffi_ symbol)."
+    exit 1
+fi
+
 if ! /usr/bin/otool -l "$executable_path" | /usr/bin/grep -A3 'cmd LC_RPATH' | /usr/bin/grep -Fq '@executable_path/../Frameworks'; then
     print -u2 "Entrevoix is missing the Frameworks rpath."
     exit 1
