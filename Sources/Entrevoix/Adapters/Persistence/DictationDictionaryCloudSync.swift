@@ -84,7 +84,7 @@ final class DictationDictionaryCloudSync {
                     remote = try await store.fetchTerms()
                 }
                 guard journal.isAvailable, !Task.isCancelled, let state = journal.dictionary else { return }
-                var merged = AppPreferences.normalizedDictationDictionary(remote ?? [])
+                var merged = AppPreferences.canonicalDictationDictionary(remote ?? [])
                     .filter { !state.pendingDeletes.contains($0) && !state.pendingUpserts.contains($0) }
                 merged += state.pendingUpserts
                 if let order = state.order {
@@ -137,7 +137,7 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
 
     func bootstrap(localTerms: [String], seedLocalTerms: Bool) async throws -> [String] {
         if let terms = try await fetchTerms() { return terms }
-        let normalizedTerms = AppPreferences.normalizedDictationDictionary(localTerms)
+        let normalizedTerms = AppPreferences.canonicalDictationDictionary(localTerms)
         if seedLocalTerms { try await saveTerms(normalizedTerms, replacing: nil) }
         return normalizedTerms
     }
@@ -163,15 +163,15 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
             try Task.checkCancellation()
         }
         guard marker else { return nil }
-        return AppPreferences.normalizedDictationDictionary(
+        return AppPreferences.canonicalDictationDictionary(
             terms.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }.map(\.1)
         )
     }
 
     func saveTerms(_ terms: [String], replacing previousTerms: [String]?) async throws {
-        let normalizedTerms = AppPreferences.normalizedDictationDictionary(terms)
-        let previousTerms = AppPreferences.normalizedDictationDictionary(previousTerms ?? [])
-        let previousOrders = Dictionary(uniqueKeysWithValues: previousTerms.enumerated().map { ($0.element, $0.offset) })
+        let normalizedTerms = AppPreferences.canonicalDictationDictionary(terms)
+        let previousTerms = AppPreferences.canonicalDictationDictionary(previousTerms ?? [])
+        let previousOrders = Dictionary(previousTerms.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         var records = [markerRecord()]
         for (order, term) in normalizedTerms.enumerated() where previousOrders[term] != order || previousTerms.isEmpty {
             records.append(try itemRecord(term, order: order))
@@ -213,5 +213,15 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
     private func recordID(for term: String) -> CKRecord.ID {
         let digest = SHA256.hash(data: Data(term.utf8)).map { String(format: "%02x", $0) }.joined()
         return CKRecord.ID(recordName: "term:\(digest)")
+    }
+}
+
+extension AppPreferences {
+    /// Core normalization, then first-seen dedupe under Swift's canonical-equivalence `==`,
+    /// matching the pre-migration app (core 0.2.0 dedupes by bytes, so "café" NFC and NFD both survive).
+    /// shortcut: app-side canonical dedupe, drop once the core dedupes dictation terms on an NFC key.
+    static func canonicalDictationDictionary(_ terms: [String]) -> [String] {
+        var seen = Set<String>()
+        return normalizedDictationDictionary(terms).filter { seen.insert($0).inserted }
     }
 }
