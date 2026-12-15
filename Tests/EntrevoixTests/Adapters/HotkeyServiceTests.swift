@@ -128,6 +128,19 @@ final class HotkeyServiceTests: XCTestCase {
         XCTAssertEqual(state.modifiersChanged(to: [], trigger: []), .none)
     }
 
+    func testHoldDelayDefaultsAndStaysInRange() {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: SingleKeyTrigger.holdDelayKey)
+        defer { defaults.set(previous, forKey: SingleKeyTrigger.holdDelayKey) }
+
+        defaults.removeObject(forKey: SingleKeyTrigger.holdDelayKey)
+        XCTAssertEqual(SingleKeyTrigger.holdDelay, 0.3)
+        defaults.set(0.15, forKey: SingleKeyTrigger.holdDelayKey)
+        XCTAssertEqual(SingleKeyTrigger.holdDelay, 0.15)
+        defaults.set(5.0, forKey: SingleKeyTrigger.holdDelayKey)
+        XCTAssertEqual(SingleKeyTrigger.holdDelay, 0.5)
+    }
+
     func testSingleKeyTriggerReadsStoredChoice() {
         let defaults = UserDefaults.standard
         let previous = defaults.object(forKey: SingleKeyTrigger.defaultsKey)
@@ -138,7 +151,9 @@ final class HotkeyServiceTests: XCTestCase {
         defaults.set("globe", forKey: SingleKeyTrigger.defaultsKey)
         XCTAssertEqual(SingleKeyTrigger.current, .globe)
         XCTAssertEqual(SingleKeyTrigger.globe.modifierFlag, .function)
-        XCTAssertNil(SingleKeyTrigger.dictation.modifierFlag)
+        XCTAssertNil(SingleKeyTrigger.off.modifierFlag)
+        defaults.set("dictation", forKey: SingleKeyTrigger.defaultsKey)
+        XCTAssertEqual(SingleKeyTrigger.current, .off)
         XCTAssertEqual(SingleKeyTrigger.command.keyCodes.count, 2)
     }
 }

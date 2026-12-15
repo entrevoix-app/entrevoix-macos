@@ -7,6 +7,7 @@ import SwiftUI
 struct GeneralSettingsView: View {
     @Bindable var model: AppStore
     @AppStorage(SingleKeyTrigger.defaultsKey) private var singleKeyTrigger = SingleKeyTrigger.off
+    @AppStorage(SingleKeyTrigger.holdDelayKey) private var singleKeyHoldDelay = SingleKeyTrigger.defaultHoldDelay
 
     var body: some View {
         let locale = model.interfaceLocale
@@ -130,9 +131,17 @@ struct GeneralSettingsView: View {
                         Text(trigger.title(locale: locale)).tag(trigger)
                     }
                 }
+                if singleKeyTrigger != .off {
+                    Slider(value: $singleKeyHoldDelay, in: SingleKeyTrigger.holdDelayRange, step: 0.05) {
+                        Text(EntrevoixLocalization.text("field.single_key_hold_delay", defaultValue: "Hold delay:", locale: locale))
+                    }
+                    Text("\(singleKeyHoldDelay.formatted(.number.precision(.fractionLength(2)).locale(locale))) s")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
                 Text(EntrevoixLocalization.text(
                     "settings.single_key_hint",
-                    defaultValue: "Hold a modifier key alone for a moment. Requires Accessibility permission. For Globe, set System Settings › Keyboard › “Press 🌐 key to” to “Do Nothing”; for Dictation, turn off the system dictation shortcut.",
+                    defaultValue: "Hold the key alone for the chosen delay; a shorter delay reacts faster but may catch slow shortcuts like ⌘C. Requires Accessibility permission. For Globe, set System Settings › Keyboard › “Press 🌐 key to” to “Do Nothing”.",
                     locale: locale
                 ))
                 .font(.caption)
@@ -1350,7 +1359,6 @@ private extension SingleKeyTrigger {
         case .option: EntrevoixLocalization.text("single_key.option", defaultValue: "Option (⌥)", locale: locale)
         case .command: EntrevoixLocalization.text("single_key.command", defaultValue: "Command (⌘)", locale: locale)
         case .globe: EntrevoixLocalization.text("single_key.globe", defaultValue: "Globe (🌐 fn)", locale: locale)
-        case .dictation: EntrevoixLocalization.text("single_key.dictation", defaultValue: "Dictation (🎤)", locale: locale)
         }
     }
 }

@@ -24,15 +24,21 @@ enum SingleKeyTrigger: String, CaseIterable, Identifiable {
     case option
     case command
     case globe
-    case dictation
 
     static let defaultsKey = "singleKeyDictationTrigger"
-    static let dictationKeyCode: UInt16 = 176
+    static let holdDelayKey = "singleKeyHoldDelay"
+    static let holdDelayRange: ClosedRange<TimeInterval> = 0.1...0.5
+    static let defaultHoldDelay: TimeInterval = 0.3
 
     var id: Self { self }
 
     static var current: Self {
         UserDefaults.standard.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .off
+    }
+
+    static var holdDelay: TimeInterval {
+        let stored = UserDefaults.standard.object(forKey: holdDelayKey) as? TimeInterval ?? defaultHoldDelay
+        return min(max(stored, holdDelayRange.lowerBound), holdDelayRange.upperBound)
     }
 
     var modifierFlag: NSEvent.ModifierFlags? {
@@ -41,7 +47,7 @@ enum SingleKeyTrigger: String, CaseIterable, Identifiable {
         case .option: .option
         case .command: .command
         case .globe: .function
-        case .off, .dictation: nil
+        case .off: nil
         }
     }
 
@@ -52,7 +58,6 @@ enum SingleKeyTrigger: String, CaseIterable, Identifiable {
         case .option: [UInt16(kVK_Option), UInt16(kVK_RightOption)]
         case .command: [UInt16(kVK_Command), UInt16(kVK_RightCommand)]
         case .globe: [UInt16(kVK_Function)]
-        case .dictation: [Self.dictationKeyCode]
         case .off: []
         }
     }
@@ -67,7 +72,6 @@ struct SingleModifierPressState {
         case release
     }
 
-    static let holdDelay: TimeInterval = 0.3
     static let trackedFlags: NSEvent.ModifierFlags = [.control, .option, .command, .shift, .function]
 
     private var armedToken: Int?
@@ -155,7 +159,6 @@ final class HotkeyService: HotkeyHandling {
     private var escapeRegistration = EscapeHotkeyRegistrationState()
     private var dictationShortcutPressState = DictationShortcutPressState()
     private var singleModifierPressState = SingleModifierPressState()
-    private var singleKeyIsDown = false
     private var singleKeyTrigger = SingleKeyTrigger.off
     private var singleKeyMonitors: [Any] = []
 
@@ -206,10 +209,9 @@ final class HotkeyService: HotkeyHandling {
     private func applySingleKeyTrigger() {
         let trigger = SingleKeyTrigger.current
         guard trigger != singleKeyTrigger else { return }
-        if singleKeyIsDown || singleModifierPressState.isDown {
+        if singleModifierPressState.isDown {
             handleDictationKeyUp(.singleKey)
         }
-        singleKeyIsDown = false
         singleModifierPressState = SingleModifierPressState()
         singleKeyMonitors.forEach(NSEvent.removeMonitor)
         singleKeyMonitors = []
@@ -217,7 +219,7 @@ final class HotkeyService: HotkeyHandling {
         guard trigger != .off else { return }
 
         let mask: NSEvent.EventTypeMask = [
-            .flagsChanged, .keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown
+            .flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown
         ]
         // Global monitors see other apps' events (Accessibility required);
         // the local one covers Entrevoix's own windows. Both run on main.
@@ -232,29 +234,8 @@ final class HotkeyService: HotkeyHandling {
     }
 
     private func handleSingleKeyEvent(_ event: NSEvent) {
-        let trigger = singleKeyTrigger
-        if trigger == .dictation {
-            handleDictationKeyEvent(event)
-        } else if let flag = trigger.modifierFlag {
-            handleSingleModifierEvent(event, trigger: trigger, flag: flag)
-        }
-    }
-
-    // shortcut: keyCode 176 is the Dictation (🎤) key as reported by community tools,
-    // not verified on every keyboard; the system dictation still opens unless its
-    // shortcut is turned off. Upgrade to an active CGEventTap if it must be swallowed.
-    private func handleDictationKeyEvent(_ event: NSEvent) {
-        guard SingleKeyTrigger.dictation.keyCodes.contains(event.keyCode) else { return }
-        switch event.type {
-        case .keyDown where !singleKeyIsDown:
-            singleKeyIsDown = true
-            handleDictationKeyDown(.singleKey)
-        case .keyUp where singleKeyIsDown:
-            singleKeyIsDown = false
-            handleDictationKeyUp(.singleKey)
-        default:
-            break
-        }
+        guard let flag = singleKeyTrigger.modifierFlag else { return }
+        handleSingleModifierEvent(event, trigger: singleKeyTrigger, flag: flag)
     }
 
     private func handleSingleModifierEvent(_ event: NSEvent, trigger: SingleKeyTrigger, flag: NSEvent.ModifierFlags) {
@@ -267,7 +248,7 @@ final class HotkeyService: HotkeyHandling {
         }
         switch singleModifierPressState.modifiersChanged(to: event.modifierFlags, trigger: flag) {
         case .arm(let token):
-            DispatchQueue.main.asyncAfter(deadline: .now() + SingleModifierPressState.holdDelay) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + SingleKeyTrigger.holdDelay) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.singleModifierPressState.holdElapsed(token: token) else { return }
                     self.handleDictationKeyDown(.singleKey)
