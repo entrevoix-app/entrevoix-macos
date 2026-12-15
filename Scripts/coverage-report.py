@@ -10,7 +10,7 @@ import sys
 
 # shortcut: EntrevoixKit is gated here until entrevoix-core CI enforces its 85% Swift floor; drop after the pin bump.
 KIT = '/.build/checkouts/entrevoix-core/apple/Sources/EntrevoixKit/'
-APPLICATION_PATTERN = r'(/Sources/Entrevoix/(Presentation/Stores/[^/]+|Adapters/(Accessibility/FocusedTextElementResolver|Codex/CodexCleanupService|Delivery/TextDelivery|Providers/ProviderRouters|LegacyNetwork/(OpenAITextCleanupService|OpenAITranscriptionService|RemoteModelCatalogClient|SafeNetworkSession)))|/apple/Sources/EntrevoixAppleKit/(KeychainStore|UserDefaultsPreferencesStore))\.swift$'
+APPLICATION_PATTERN = r'(/Sources/Entrevoix/(Presentation/Stores/[^/]+|Adapters/(Accessibility/FocusedTextElementResolver|Codex/CodexCleanupService|Delivery/TextDelivery|LegacyNetwork/(OpenAITextCleanupService|OpenAITranscriptionService|RemoteModelCatalogClient|SafeNetworkSession)))|/apple/Sources/EntrevoixAppleKit/(KeychainStore|UserDefaultsPreferencesStore))\.swift$'
 
 
 def source_lines(segments):

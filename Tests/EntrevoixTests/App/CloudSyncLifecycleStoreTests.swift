@@ -573,10 +573,12 @@ private final class LifecycleFixture {
         let permissions = PermissionSpy()
         let recorder = AppRecorderSpy()
         let delivery = AppDeliverySpy()
-        let transcriber = AppTranscriberSpy()
-        let coordinator = DictationCoordinator(dependencies: DictationDependencies(audioRecorder: recorder, microphonePermission: permissions, textDelivery: delivery, transcriber: transcriber, cleaner: AppCleanerStub(), logger: logs))
-        let connection = ConnectionTestCoordinator(audioRecorder: recorder, microphonePermission: permissions, transcriber: transcriber, logger: logs)
-        return AppStoreFactory.make(dependencies: AppStoreDependencies(coordinator: coordinator, connectionTest: connection, textDelivery: delivery, cleanupPromptExportReader: LifecycleExport(prompt: imported), preferencesStore: preferences, recordingRetention: RecordingRetentionStore(preferencesStore: LifecycleRetention()), recordingsFolderOpener: LifecycleFolderOpener(), keychain: keychain, hotkeys: HotkeySpy(), launchAtLogin: LaunchAtLoginSpy(), feedback: FeedbackSpy(), listeningIndicator: ListeningIndicatorSpy(), permissions: permissions, cleanupLibraryCloudSync: cleanup, dictationDictionaryCloudSync: dictionary, logStore: logs, now: { .distantPast }), initialPreferences: initial ?? preferences.value)
+        let preferencesSnapshot = PreferencesSnapshot(initial ?? preferences.value)
+        let coreSecrets = MemorySecretStore()
+        let dependencies = DictationDependencies(audioRecorder: recorder, microphonePermission: permissions, textDelivery: delivery, logger: logs, preferences: preferencesSnapshot, secrets: coreSecrets, localSpeech: AppTranscriberSpy(), localCleanup: AppCleanerStub())
+        let coordinator = DictationCoordinator(dependencies: dependencies)
+        let connection = ConnectionTestCoordinator(dependencies: dependencies, dictation: coordinator)
+        return AppStoreFactory.make(dependencies: AppStoreDependencies(coordinator: coordinator, connectionTest: connection, textDelivery: delivery, cleanupPromptExportReader: LifecycleExport(prompt: imported), preferencesStore: preferences, preferencesSnapshot: preferencesSnapshot, coreSecrets: coreSecrets, recordingRetention: RecordingRetentionStore(preferencesStore: LifecycleRetention()), recordingsFolderOpener: LifecycleFolderOpener(), keychain: keychain, hotkeys: HotkeySpy(), launchAtLogin: LaunchAtLoginSpy(), feedback: FeedbackSpy(), listeningIndicator: ListeningIndicatorSpy(), permissions: permissions, cleanupLibraryCloudSync: cleanup, dictationDictionaryCloudSync: dictionary, logStore: logs, now: { .distantPast }), initialPreferences: initial ?? preferences.value)
     }
 
     func cleanUp() { defaults.removePersistentDomain(forName: suite) }

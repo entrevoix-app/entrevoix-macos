@@ -7,13 +7,13 @@ enum AppStoreFactory {
         initialPreferences: AppPreferences,
         initialPreferencesAreFresh: Bool = false
     ) -> AppStore {
-        let preferencesModel = PreferencesStore(preferencesStore: dependencies.preferencesStore, keychain: dependencies.keychain, initialPreferences: initialPreferences)
+        let preferencesModel = PreferencesStore(preferencesStore: dependencies.preferencesStore, keychain: dependencies.keychain, initialPreferences: initialPreferences, secretMigrationCopies: dependencies.secretMigrationCopies, coreSnapshot: dependencies.preferencesSnapshot, coreSecrets: dependencies.coreSecrets)
         let providerStore = ProviderStore(preferencesStore: preferencesModel, modelCatalog: dependencies.modelCatalog, codexCredentialsStore: dependencies.codexCredentials, codexAuthenticator: dependencies.codexAuthenticator, audioCaptureTrimmingResources: dependencies.audioCaptureTrimmingResources, logStore: dependencies.logStore, initialPreferencesAreFresh: initialPreferencesAreFresh)
         let permissionsModel = PermissionsStore(provider: dependencies.permissions)
         let lifecycle = CloudSyncLifecycleStore(preferencesModel: preferencesModel, cleanupLibraryCloudSync: dependencies.cleanupLibraryCloudSync, dictationDictionaryCloudSync: dependencies.dictationDictionaryCloudSync)
         let promptLibrary = PromptLibraryStore(preferencesModel: preferencesModel, exportReader: dependencies.cleanupPromptExportReader, commitLibrary: { [weak lifecycle] in lifecycle?.commitCleanupLibrary($0) })
         let connectionTestStore = ConnectionTestStore(coordinator: dependencies.connectionTest, providerStore: providerStore, permissionsStore: permissionsModel, feedback: dependencies.feedback, textDelivery: dependencies.textDelivery)
-        let dictationSession = DictationStore(coordinator: dependencies.coordinator, providerStore: providerStore, permissionsStore: permissionsModel, promptLibrary: promptLibrary, hotkeys: dependencies.hotkeys, textDelivery: dependencies.textDelivery, soundFeedback: dependencies.feedback, listeningIndicator: dependencies.listeningIndicator, providerAlerts: dependencies.providerAlerts, logStore: dependencies.logStore, now: dependencies.now)
+        let dictationSession = DictationStore(coordinator: dependencies.coordinator, providerStore: providerStore, permissionsStore: permissionsModel, hotkeys: dependencies.hotkeys, textDelivery: dependencies.textDelivery, soundFeedback: dependencies.feedback, listeningIndicator: dependencies.listeningIndicator, providerAlerts: dependencies.providerAlerts, logStore: dependencies.logStore, now: dependencies.now)
         dictationSession.canStart = { [weak connectionTestStore] in connectionTestStore?.state.isInactive ?? false }
         connectionTestStore.canStart = { [weak dictationSession] in dictationSession?.state == .idle }
         let audioInput = AudioInputStore(preferencesStore: preferencesModel, deviceCatalog: dependencies.audioInputDevices)

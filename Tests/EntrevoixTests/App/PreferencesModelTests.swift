@@ -98,11 +98,10 @@ final class PreferencesStoreTests: XCTestCase {
     func testPendingEmptySecretRequiresCompleteReadBeforeImmediateSave() {
         let fixture = SecretReadFailureFixture()
         let migrationSourceID = UUID()
-        var preferences = fixture.preferences
-        preferences.secretMigrationCopies = [fixture.bID: migrationSourceID]
+        let preferences = fixture.preferences
         let keychain = ReadFailingSecretStore(backend: fixture.backend)
         keychain.readFails = true
-        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences)
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences, secretMigrationCopies: [fixture.bID: migrationSourceID])
         model.setAPIKey("", for: .remote(fixture.aID), to: .debounced)
 
         model.saveSecretsImmediately()
@@ -205,11 +204,10 @@ final class PreferencesStoreTests: XCTestCase {
     func testPendingEmptySecretWinsRetryAndReadsCatalogueAndMigrationSources() {
         let fixture = SecretReadFailureFixture()
         let migrationSourceID = UUID()
-        var preferences = fixture.preferences
-        preferences.secretMigrationCopies = [fixture.bID: migrationSourceID]
+        let preferences = fixture.preferences
         let keychain = ReadFailingSecretStore(backend: fixture.backend)
         keychain.readFails = true
-        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences)
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences, secretMigrationCopies: [fixture.bID: migrationSourceID])
 
         model.setAPIKey("", for: .remote(fixture.aID), to: .debounced)
         keychain.readFails = false
@@ -273,30 +271,24 @@ final class PreferencesStoreTests: XCTestCase {
 
     @MainActor
     func testSecretRetryAppliesLegacyUUIDMigrationCopies() throws {
-        struct LegacyPreferences: Encodable {
-            let schemaVersion = 8
-            let stt: ProviderConfiguration
-            let cleanupProvider: ProviderConfiguration
-        }
+        // The core's legacy_schema8_collision.json fixture: STT and cleanup share one id.
+        let data = Data(#"{"schemaVersion":8,"stt":{"id":"00000000-0000-0000-0000-000000000082","name":"STT","baseURL":"https://example.com","path":"audio/transcriptions","model":"stt","authentication":"bearer","customHeaderName":"Authorization","timeout":20},"cleanupProvider":{"id":"00000000-0000-0000-0000-000000000082","name":"TTT","baseURL":"https://example.com","path":"responses","model":"ttt","authentication":"bearer","customHeaderName":"Authorization","timeout":20}}"#.utf8)
         let fixture = SecretReadFailureFixture()
-        var stt = ProviderConfiguration.openAITranscription
-        stt.id = fixture.aID
-        var cleanup = ProviderConfiguration.openAIResponses
-        cleanup.id = fixture.aID
-        let data = try JSONEncoder().encode(LegacyPreferences(stt: stt, cleanupProvider: cleanup))
-        let preferences = try JSONDecoder().decode(AppPreferences.self, from: data)
+        let aID = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000082"))
+        let stored = StoredPreferences(decoding: data)
+        guard case .loaded(let preferences) = stored.result else { return XCTFail("Legacy payload did not load") }
         let bID = try XCTUnwrap(preferences.selectedTTTProviderID?.remoteID)
-        XCTAssertNotEqual(bID, fixture.aID)
-        XCTAssertEqual(preferences.secretMigrationCopies, [bID: fixture.aID])
-        let backend = [fixture.aID: fixture.a]
+        XCTAssertNotEqual(bID, aID)
+        XCTAssertEqual(stored.secretMigrationCopies, [bID: aID])
+        let backend = [aID: fixture.a]
         let keychain = ReadFailingSecretStore(backend: backend)
         keychain.readFails = true
-        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences)
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences, secretMigrationCopies: stored.secretMigrationCopies)
 
         keychain.readFails = false
         model.saveSecretsImmediately()
 
-        let expected = [fixture.aID: fixture.a, bID: fixture.a]
+        let expected = [aID: fixture.a, bID: fixture.a]
         XCTAssertEqual(keychain.saves.count, 1)
         XCTAssertTrue(keychain.saves.last == expected)
         XCTAssertTrue(keychain.backend == expected)

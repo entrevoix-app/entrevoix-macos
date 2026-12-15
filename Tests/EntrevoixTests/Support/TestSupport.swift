@@ -138,118 +138,6 @@ final class AudioInputDeviceCatalogSpy: AudioInputDeviceDiscovering {
     }
 }
 
-actor AppTranscriberSpy: SpeechTranscribing {
-    struct Call: Sendable {
-        let audioURL: URL
-        let configuration: ProviderConfiguration
-        let apiKey: String
-        let prompt: String?
-        let language: String?
-    }
-
-    var result: Result<String, AppStubError>
-    private(set) var calls: [Call] = []
-
-    init(result: Result<String, AppStubError> = .success("connection transcript")) {
-        self.result = result
-    }
-
-    func transcribe(
-        audioURL: URL,
-        configuration: ProviderConfiguration,
-        apiKey: String,
-        prompt: String?,
-        language: String?
-    ) async throws -> String {
-        calls.append(Call(
-            audioURL: audioURL,
-            configuration: configuration,
-            apiKey: apiKey,
-            prompt: prompt,
-            language: language
-        ))
-        return try result.get()
-    }
-}
-
-actor AppControlledTranscriber: SpeechTranscribing {
-    private var continuation: CheckedContinuation<String, Never>?
-    private(set) var callCount = 0
-
-    func transcribe(
-        audioURL: URL,
-        configuration: ProviderConfiguration,
-        apiKey: String,
-        prompt: String?,
-        language: String?
-    ) async throws -> String {
-        callCount += 1
-        return await withCheckedContinuation { continuation = $0 }
-    }
-
-    func succeed(with text: String) {
-        continuation?.resume(returning: text)
-        continuation = nil
-    }
-}
-
-actor AppControlledCleaner: TextCleaning {
-    private var continuation: CheckedContinuation<String, Never>?
-    private(set) var callCount = 0
-
-    func clean(
-        text: String,
-        configuration: ProviderConfiguration,
-        apiKey: String,
-        format: CleanupAPIFormat,
-        prompt: String
-    ) async throws -> String {
-        callCount += 1
-        return await withCheckedContinuation { continuation = $0 }
-    }
-
-    func succeed(with text: String) {
-        continuation?.resume(returning: text)
-        continuation = nil
-    }
-}
-
-actor AppSequencedCleaner: TextCleaning {
-    struct Call: Sendable {
-        let text: String
-        let prompt: String
-    }
-
-    private var results: [Result<String, AppStubError>]
-    private(set) var calls: [Call] = []
-
-    init(results: [Result<String, AppStubError>]) {
-        self.results = results
-    }
-
-    func clean(
-        text: String,
-        configuration: ProviderConfiguration,
-        apiKey: String,
-        format: CleanupAPIFormat,
-        prompt: String
-    ) async throws -> String {
-        calls.append(Call(text: text, prompt: prompt))
-        guard !results.isEmpty else { throw AppStubError.failure }
-        return try results.removeFirst().get()
-    }
-}
-
-struct AppCleanerStub: TextCleaning {
-    func clean(
-        text: String,
-        configuration: ProviderConfiguration,
-        apiKey: String,
-        format: CleanupAPIFormat,
-        prompt: String
-    ) async throws -> String { text }
-}
-
 @MainActor
 final class AppDeliverySpy: TextDelivering {
     private(set) var copied: [String] = []
@@ -471,9 +359,12 @@ func appWaitUntil(
     iterations: Int = 1_000,
     condition: @escaping @MainActor () async -> Bool
 ) async {
-    for _ in 0..<iterations {
+    // The core runs providers on its own threads, so wait by time rather than by yields.
+    let deadline = Date().addingTimeInterval(TimeInterval(iterations) / 100)
+    while Date() < deadline {
         if await condition() { return }
         await Task.yield()
+        try? await Task.sleep(for: .milliseconds(1))
     }
     XCTFail("Timed out waiting for \(description)")
 }

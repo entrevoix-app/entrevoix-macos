@@ -111,12 +111,6 @@ private struct PreparedAudioUpload {
                     AVEncoderBitRateKey: 32_000
                 ]
             )
-        case .flac:
-            return try transcodeFLAC(
-                sourceURL: sourceURL,
-                filename: "audio.flac",
-                mimeType: "audio/flac"
-            )
         }
     }
 
@@ -176,103 +170,6 @@ private struct PreparedAudioUpload {
         }
     }
 
-}
-
-private extension PreparedAudioUpload {
-    private static func transcodeFLAC(
-        sourceURL: URL,
-        filename: String,
-        mimeType: String
-    ) throws -> Self {
-        let destinationURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Entrevoix", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension("flac")
-
-        do {
-            try FileManager.default.createDirectory(
-                at: destinationURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            let input = try AVAudioFile(forReading: sourceURL)
-            try writeFLAC(from: input, to: destinationURL)
-            try ensureNativeFLACHeader(at: destinationURL)
-            return Self(url: destinationURL, filename: filename, mimeType: mimeType, isTemporary: true)
-        } catch {
-            try? FileManager.default.removeItem(at: destinationURL)
-            if error is TranscriptionError { throw error }
-            throw TranscriptionError.audioEncodingFailed
-        }
-    }
-
-    private static func writeFLAC(from input: AVAudioFile, to destinationURL: URL) throws {
-        var encodedFormat = AudioStreamBasicDescription(
-            mSampleRate: 16_000,
-            mFormatID: kAudioFormatFLAC,
-            mFormatFlags: 0,
-            mBytesPerPacket: 0,
-            mFramesPerPacket: 0,
-            mBytesPerFrame: 0,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 0,
-            mReserved: 0
-        )
-        var file: ExtAudioFileRef?
-        try checkStatus(ExtAudioFileCreateWithURL(
-            destinationURL as CFURL,
-            kAudioFileFLACType,
-            &encodedFormat,
-            nil,
-            1,
-            &file
-        ))
-        guard let file else { throw TranscriptionError.audioEncodingFailed }
-        defer { _ = ExtAudioFileDispose(file) }
-
-        var clientFormat = input.processingFormat.streamDescription.pointee
-        try checkStatus(ExtAudioFileSetProperty(
-            file,
-            kExtAudioFileProperty_ClientDataFormat,
-            UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
-            &clientFormat
-        ))
-
-        let capacity: AVAudioFrameCount = 8_192
-        guard let buffer = AVAudioPCMBuffer(
-            pcmFormat: input.processingFormat,
-            frameCapacity: capacity
-        ) else {
-            throw TranscriptionError.audioEncodingFailed
-        }
-        while input.framePosition < input.length {
-            buffer.frameLength = 0
-            let frameCount = AVAudioFrameCount(min(
-                AVAudioFramePosition(capacity),
-                input.length - input.framePosition
-            ))
-            try input.read(into: buffer, frameCount: frameCount)
-            guard buffer.frameLength > 0 else { throw TranscriptionError.audioEncodingFailed }
-            try checkStatus(ExtAudioFileWrite(file, buffer.frameLength, buffer.audioBufferList))
-        }
-    }
-
-    private static func checkStatus(_ status: OSStatus) throws {
-        guard status == noErr else { throw TranscriptionError.audioEncodingFailed }
-    }
-
-    /// `ExtAudioFile` writes native FLAC metadata blocks but omits the mandatory
-    /// stream marker on current macOS releases. Restore it before upload.
-    private static func ensureNativeFLACHeader(at url: URL) throws {
-        var data = try Data(contentsOf: url)
-        let header = Data("fLaC".utf8)
-        guard data.count >= header.count else { throw TranscriptionError.audioEncodingFailed }
-        if data.prefix(header.count) == header { return }
-        guard data.prefix(header.count) == Data(repeating: 0, count: header.count) else {
-            throw TranscriptionError.audioEncodingFailed
-        }
-        data.replaceSubrange(0..<header.count, with: header)
-        try data.write(to: url, options: .atomic)
-    }
 }
 
 private extension URLRequest {

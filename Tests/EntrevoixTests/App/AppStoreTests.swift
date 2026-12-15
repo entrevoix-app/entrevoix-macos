@@ -205,77 +205,6 @@ final class AppStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testFrenchSTTLanguagePropagatesToRemoteCleanupPlan() {
-        var preferences = AppPreferences(interfaceLanguage: .english)
-        preferences.sttLanguage = .french
-        let context = makeContext(preferences: preferences)
-
-        let request = context.model.providerStore.makeDictationRequest(
-            activeCleanupSelection: context.model.preferences.activeCleanupSelection,
-            cleanupPrompts: context.model.preferences.cleanupPrompts,
-            cleanupWorkflows: context.model.preferences.cleanupWorkflows
-        )
-
-        XCTAssertEqual(request?.cleanup?.language, "fr")
-    }
-
-    @MainActor
-    func testFrenchSTTLanguagePropagatesToAnthropicCleanupPlan() {
-        var preferences = AppPreferences(interfaceLanguage: .english)
-        preferences.sttLanguage = .french
-        let context = makeContext(preferences: preferences)
-        let anthropic = RemoteProviderProfile.anthropic()
-        context.model.preferences.providerCatalog.append(.remote(anthropic))
-        context.model.preferences.selectedTTTProviderID = .remote(anthropic.id)
-
-        let request = context.model.providerStore.makeDictationRequest(
-            activeCleanupSelection: context.model.preferences.activeCleanupSelection,
-            cleanupPrompts: context.model.preferences.cleanupPrompts,
-            cleanupWorkflows: context.model.preferences.cleanupWorkflows
-        )
-
-        XCTAssertEqual(request?.cleanup?.language, "fr")
-    }
-
-    @MainActor
-    func testFrenchSTTLanguagePropagatesToCodexCleanupPlan() {
-        var preferences = AppPreferences(interfaceLanguage: .english)
-        preferences.sttLanguage = .french
-        let context = makeContext(preferences: preferences)
-        context.model.addCodexProvider()
-        context.model.setTTTProvider(.codex)
-
-        let request = context.model.providerStore.makeDictationRequest(
-            activeCleanupSelection: context.model.preferences.activeCleanupSelection,
-            cleanupPrompts: context.model.preferences.cleanupPrompts,
-            cleanupWorkflows: context.model.preferences.cleanupWorkflows
-        )
-
-        XCTAssertEqual(request?.cleanup?.language, "fr")
-    }
-
-    @MainActor
-    func testAutomaticSTTLanguagePropagatesNilToEveryRemoteCleanupPlan() {
-        let remote = makeContext()
-        let anthropic = makeContext()
-        let codex = makeContext()
-        let anthropicProfile = RemoteProviderProfile.anthropic()
-        anthropic.model.preferences.providerCatalog.append(.remote(anthropicProfile))
-        anthropic.model.preferences.selectedTTTProviderID = .remote(anthropicProfile.id)
-        codex.model.addCodexProvider()
-        codex.model.setTTTProvider(.codex)
-
-        for context in [remote, anthropic, codex] {
-            let request = context.model.providerStore.makeDictationRequest(
-                activeCleanupSelection: context.model.preferences.activeCleanupSelection,
-                cleanupPrompts: context.model.preferences.cleanupPrompts,
-                cleanupWorkflows: context.model.preferences.cleanupWorkflows
-            )
-            XCTAssertNil(request?.cleanup?.language)
-        }
-    }
-
-    @MainActor
     func testDownloadsAudioTrimmingResourceOnlyWhenRequested() async {
         let resources = AppAudioCaptureTrimmingResourceManagerSpy(state: .downloadRequired)
         let context = makeContext(audioCaptureTrimmingResources: resources)
@@ -582,7 +511,7 @@ final class AppStoreTests: XCTestCase {
     @MainActor
     func testPushToTalkHandlesRepeatDebounceAndKeyUp() async throws {
         let recorder = AppRecorderSpy()
-        let context = makeContext(recorder: recorder)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder)
 
         context.hotkeys.onKeyDown?()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -653,7 +582,7 @@ final class AppStoreTests: XCTestCase {
         let recorder = AppRecorderSpy()
         recorder.stopURL = try appTemporaryFile()
         let permissions = PermissionSpy()
-        let context = makeContext(recorder: recorder, permissions: permissions)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, permissions: permissions)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -671,7 +600,7 @@ final class AppStoreTests: XCTestCase {
 
     @MainActor
     func testDictationCancellationPlaysFeedbackOnceWhileActive() async {
-        let context = makeContext()
+        let context = makeContext(selectsAppleProviders: true)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -687,7 +616,7 @@ final class AppStoreTests: XCTestCase {
         recorder.stopURL = try appTemporaryFile()
         var preferences = AppPreferences(interfaceLanguage: .english)
         preferences.triggerMode = .toggle
-        let context = makeContext(recorder: recorder, preferences: preferences)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, preferences: preferences)
 
         context.hotkeys.onKeyDown?()
         await appWaitUntil("toggle recording") { context.model.state == .recording }
@@ -709,12 +638,14 @@ final class AppStoreTests: XCTestCase {
         let recorder = AppRecorderSpy()
         recorder.stopURL = try appTemporaryFile()
         defer { if let url = recorder.stopURL { try? FileManager.default.removeItem(at: url) } }
-        let transcriber = AppTranscriberSpy()
-        let preferences = AppPreferences(
+        let server = try await TranscriptionServerStub.start(reply: "dictated")
+        defer { Task { await server.stop() } }
+        let profile = server.profile()
+        let preferences = remoteSTT(profile, AppPreferences(
             dictationDictionary: ["Symfony", "CapRover"],
             cleanupEnabled: false
-        )
-        let context = makeContext(recorder: recorder, transcriber: transcriber, preferences: preferences)
+        ))
+        let context = makeContext(recorder: recorder, preferences: preferences, secrets: [profile.id: "dictation-key"])
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -722,7 +653,7 @@ final class AppStoreTests: XCTestCase {
         context.model.stopRecording()
         await appWaitUntil("dictation completion") { context.model.state == .idle }
 
-        let calls = await transcriber.calls
+        let calls = await server.calls
         XCTAssertEqual(calls.first?.prompt, "Symfony, CapRover")
     }
 
@@ -745,15 +676,18 @@ final class AppStoreTests: XCTestCase {
         let failing = makeContext(recorder: failingRecorder)
         failing.model.startSTTConnectionTest()
         await appWaitUntil("recorder failure") { failing.model.connectionTestState.isInactive }
-        XCTAssertEqual(failing.model.connectionTestState, .failed(.recordingFailed(message: "Visible app failure")))
+        // The recorder bridge reports a fixed message; the safe detail goes only to the log.
+        XCTAssertEqual(failing.model.connectionTestState, .failed(.recordingFailed(message: .recordingCouldNotStart)))
         XCTAssertTrue(failing.model.logStore.entries.contains { $0.message == "Error: connection test: Safe app failure" })
     }
 
     @MainActor
-    func testShortConnectionRecordingFailsWithoutTranscription() async {
+    func testShortConnectionRecordingFailsWithoutTranscription() async throws {
         let recorder = AppRecorderSpy()
-        let transcriber = AppTranscriberSpy()
-        let context = makeContext(recorder: recorder, transcriber: transcriber)
+        let server = try await TranscriptionServerStub.start(reply: "unused")
+        defer { Task { await server.stop() } }
+        let profile = server.profile()
+        let context = makeContext(recorder: recorder, preferences: remoteSTT(profile), secrets: [profile.id: "connection-key"])
 
         context.model.startSTTConnectionTest()
         await appWaitUntil("test recording") { context.model.connectionTestState == .recording }
@@ -764,11 +698,11 @@ final class AppStoreTests: XCTestCase {
             .failed(.insufficientAudio)
         )
         XCTAssertEqual(recorder.cancelCount, 1)
-        let calls = await transcriber.calls
+        let calls = await server.calls
         XCTAssertTrue(calls.isEmpty)
 
         let missingRecorder = AppRecorderSpy()
-        let missing = makeContext(recorder: missingRecorder)
+        let missing = makeContext(recorder: missingRecorder, preferences: remoteSTT(profile), secrets: [profile.id: "connection-key"])
         missing.model.startSTTConnectionTest()
         await appWaitUntil("missing file recording") { missing.model.connectionTestState == .recording }
         missing.clock.advance(by: 1)
@@ -785,11 +719,13 @@ final class AppStoreTests: XCTestCase {
         let audioURL = try appTemporaryFile()
         defer { try? FileManager.default.removeItem(at: audioURL) }
         recorder.stopURL = audioURL
-        let transcriber = AppTranscriberSpy(result: .success("verified text"))
+        let server = try await TranscriptionServerStub.start(reply: "verified text")
+        defer { Task { await server.stop() } }
+        let profile = server.profile()
         var preferences = AppPreferences()
         preferences.dictationDictionary = ["Symfony", "CapRover"]
         preferences.sttLanguage = .french
-        let context = makeContext(recorder: recorder, transcriber: transcriber, preferences: preferences)
+        let context = makeContext(recorder: recorder, preferences: remoteSTT(profile, preferences))
         context.model.sttAPIKey = "connection-key"
 
         context.model.startSTTConnectionTest()
@@ -799,9 +735,10 @@ final class AppStoreTests: XCTestCase {
         await appWaitUntil("test success") { context.model.connectionTestState.isInactive }
 
         XCTAssertEqual(context.model.connectionTestState, .succeeded(characterCount: 13))
-        let calls = await transcriber.calls
-        XCTAssertEqual(calls.first?.configuration, preferences.stt)
-        XCTAssertEqual(calls.first?.apiKey, "connection-key")
+        let calls = await server.calls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.model, profile.stt?.model)
+        XCTAssertEqual(calls.first?.authorization, "Bearer connection-key")
         XCTAssertEqual(calls.first?.prompt, "Symfony, CapRover")
         XCTAssertEqual(calls.first?.language, "fr")
         XCTAssertEqual(recorder.deleteCount, 1)
@@ -814,30 +751,40 @@ final class AppStoreTests: XCTestCase {
         let failingURL = try appTemporaryFile()
         defer { try? FileManager.default.removeItem(at: failingURL) }
         failingRecorder.stopURL = failingURL
-        let failingTranscriber = AppTranscriberSpy(result: .failure(.failure))
-        let failing = makeContext(recorder: failingRecorder, transcriber: failingTranscriber)
+        let failingServer = try await TranscriptionServerStub.start()
+        defer { Task { await failingServer.stop() } }
+        let failingProfile = failingServer.profile()
+        let failing = makeContext(recorder: failingRecorder, preferences: remoteSTT(failingProfile), secrets: [failingProfile.id: "connection-key"])
         failing.model.startSTTConnectionTest()
         await appWaitUntil("failure recording") { failing.model.connectionTestState == .recording }
         failing.clock.advance(by: 1)
         failing.model.finishSTTConnectionTest()
+        await appWaitUntil("failure request") { await failingServer.calls.count == 1 }
+        await failingServer.fail()
         await appWaitUntil("connection failure") { failing.model.connectionTestState.isInactive }
-        XCTAssertEqual(failing.model.connectionTestState, .failed(.transcriptionFailed(message: "Visible app failure")))
-        XCTAssertTrue(failing.model.logStore.entries.contains { $0.message == "Error: connection test: Safe app failure" })
+        XCTAssertEqual(
+            failing.model.connectionTestState,
+            .failed(.transcriptionFailed(message: .sttHTTP(statusCode: 500, providerMessage: "Visible failure")))
+        )
+        XCTAssertTrue(failing.model.logStore.entries.contains { $0.message == "Error: connection test: STT request failed (HTTP 500)." })
+        XCTAssertFalse(failing.model.logStore.entries.contains { $0.message.contains("Visible failure") })
 
         let pendingRecorder = AppRecorderSpy()
         let pendingURL = try appTemporaryFile()
         defer { try? FileManager.default.removeItem(at: pendingURL) }
         pendingRecorder.stopURL = pendingURL
-        let pendingTranscriber = AppControlledTranscriber()
-        let pending = makeContext(recorder: pendingRecorder, transcriber: pendingTranscriber)
+        let pendingServer = try await TranscriptionServerStub.start()
+        defer { Task { await pendingServer.stop() } }
+        let pendingProfile = pendingServer.profile()
+        let pending = makeContext(recorder: pendingRecorder, preferences: remoteSTT(pendingProfile), secrets: [pendingProfile.id: "connection-key"])
         pending.model.startSTTConnectionTest()
         await appWaitUntil("pending recording") { pending.model.connectionTestState == .recording }
         pending.clock.advance(by: 1)
         pending.model.finishSTTConnectionTest()
-        await appWaitUntil("pending request") { await pendingTranscriber.callCount == 1 }
+        await appWaitUntil("pending request") { await pendingServer.calls.count == 1 }
         pending.model.cancelSTTConnectionTest()
-        await pendingTranscriber.succeed(with: "late transcript")
-        await Task.yield()
+        await pendingServer.succeed(with: "late transcript")
+        try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(pending.model.connectionTestState, .idle)
         XCTAssertFalse(pending.model.logStore.entries.contains { $0.message.contains("late transcript") })
     }
@@ -962,7 +909,7 @@ final class AppStoreTests: XCTestCase {
         recorder.stopURL = try appTemporaryFile()
         let permissions = PermissionSpy()
         permissions.accessibilityPermission = .granted
-        let context = makeContext(recorder: recorder, permissions: permissions)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, permissions: permissions)
         context.model.preferences.outputMode = .paste
 
         context.model.startRecording()
@@ -997,7 +944,7 @@ final class AppStoreTests: XCTestCase {
     func testDisabledFeedbackProducesNoCancellationSound() async {
         var preferences = AppPreferences()
         preferences.playFeedbackSounds = false
-        let context = makeContext(preferences: preferences)
+        let context = makeContext(selectsAppleProviders: true, preferences: preferences)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1054,7 +1001,7 @@ final class AppStoreTests: XCTestCase {
 
     @MainActor
     func testListeningIndicatorFollowsDictationRecordingLifetime() async {
-        let context = makeContext()
+        let context = makeContext(selectsAppleProviders: true)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1075,7 +1022,7 @@ final class AppStoreTests: XCTestCase {
         recorder.stopURL = try appTemporaryFile()
         let transcriber = AppControlledTranscriber()
         let cleaner = AppControlledCleaner()
-        let context = makeContext(recorder: recorder, transcriber: transcriber, cleaner: cleaner)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, transcriber: transcriber, cleaner: cleaner)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1114,7 +1061,7 @@ final class AppStoreTests: XCTestCase {
             activeCleanupSelection: .workflow(workflow.id)
         )
         let cleaner = AppSequencedCleaner(results: [.success("first result"), .success("second result")])
-        let context = makeContext(recorder: recorder, cleaner: cleaner, preferences: preferences)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, cleaner: cleaner, preferences: preferences)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1137,7 +1084,7 @@ final class AppStoreTests: XCTestCase {
         let recorder = AppRecorderSpy()
         recorder.stopURL = try appTemporaryFile()
         let transcriber = AppControlledTranscriber()
-        let context = makeContext(recorder: recorder, transcriber: transcriber)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, transcriber: transcriber)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1183,7 +1130,7 @@ final class AppStoreTests: XCTestCase {
             deleteAudioAfterTranscription: { false },
             logger: AppLogStore()
         )
-        let context = makeContext(recorder: recorder, transcriber: AppTranscriberSpy())
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, transcriber: AppTranscriberSpy())
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1212,7 +1159,7 @@ final class AppStoreTests: XCTestCase {
             deleteAudioAfterTranscription: { false },
             logger: AppLogStore()
         )
-        let context = makeContext(recorder: recorder, transcriber: AppTranscriberSpy())
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, transcriber: AppTranscriberSpy())
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1242,6 +1189,7 @@ final class AppStoreTests: XCTestCase {
             logger: AppLogStore()
         )
         let context = makeContext(
+            selectsAppleProviders: true,
             recorder: recorder,
             transcriber: AppTranscriberSpy(result: .failure(.failure))
         )
@@ -1279,7 +1227,7 @@ final class AppStoreTests: XCTestCase {
             logger: AppLogStore()
         )
         let transcriber = AppControlledTranscriber()
-        let context = makeContext(recorder: recorder, transcriber: transcriber)
+        let context = makeContext(selectsAppleProviders: true, recorder: recorder, transcriber: transcriber)
 
         context.model.startRecording()
         await appWaitUntil("recording") { context.model.state == .recording }
@@ -1340,9 +1288,10 @@ final class AppStoreTests: XCTestCase {
 
     @MainActor
     func makeContext(
+        selectsAppleProviders: Bool = false,
         recorder: any AudioRecording = AppRecorderSpy(),
-        transcriber: any SpeechTranscribing = AppTranscriberSpy(),
-        cleaner: any TextCleaning = AppCleanerStub(),
+        transcriber: LocalSpeechFake = AppTranscriberSpy(),
+        cleaner: LocalCleanupFake = AppCleanerStub(),
         preferences: AppPreferences = AppPreferences(interfaceLanguage: .english),
         secrets: [UUID: String]? = nil,
         permissions: PermissionSpy = PermissionSpy(),
@@ -1356,16 +1305,21 @@ final class AppStoreTests: XCTestCase {
         preservesEmptyProviderCatalog: Bool = false,
         initialPreferencesAreFresh: Bool? = nil
     ) -> AppContext {
-        let preferences = preservesEmptyProviderCatalog ? preferences : configuredForExistingAppTests(preferences)
+        var preferences = preservesEmptyProviderCatalog ? preferences : configuredForExistingAppTests(preferences)
+        if selectsAppleProviders { preferences = selectingAppleProviders(preferences) }
         let delivery = AppDeliverySpy()
         let logs = AppLogStore()
+        let preferencesSnapshot = PreferencesSnapshot(preferences)
+        let coreSecrets = MemorySecretStore()
         let dependencies = DictationDependencies(
             audioRecorder: recorder,
             microphonePermission: permissions,
             textDelivery: delivery,
-            transcriber: transcriber,
-            cleaner: cleaner,
-            logger: logs
+            logger: logs,
+            preferences: preferencesSnapshot,
+            secrets: coreSecrets,
+            localSpeech: transcriber,
+            localCleanup: cleaner
         )
         let preferencesStore = PreferencesStoreSpy(preferences: preferences)
         let recordingRetention = RecordingRetentionStore(preferencesStore: recordingRetentionPreferences)
@@ -1381,12 +1335,9 @@ final class AppStoreTests: XCTestCase {
             sleep: { duration in try await Task.sleep(for: duration) }
         )
         let connectionTest = ConnectionTestCoordinator(
-            audioRecorder: recorder,
-            microphonePermission: permissions,
-            transcriber: transcriber,
-            logger: logs,
-            now: { clock.value },
-            sessionArbiter: nil
+            dependencies: dependencies,
+            dictation: coordinator,
+            now: { clock.value }
         )
         let model = AppStoreFactory.make(dependencies: AppStoreDependencies(
             coordinator: coordinator,
@@ -1394,6 +1345,8 @@ final class AppStoreTests: XCTestCase {
             textDelivery: delivery,
             cleanupPromptExportReader: cleanupPromptExportReader,
             preferencesStore: preferencesStore,
+            preferencesSnapshot: preferencesSnapshot,
+            coreSecrets: coreSecrets,
             recordingRetention: recordingRetention,
             recordingsFolderOpener: recordingsFolderOpener,
             keychain: secretStore,
@@ -1427,6 +1380,26 @@ final class AppStoreTests: XCTestCase {
             permissions: permissions,
             clock: clock
         )
+    }
+
+    /// Routes dictation to the fakes: the core sends Apple STT and cleanup to the local providers.
+    private func selectingAppleProviders(_ input: AppPreferences) -> AppPreferences {
+        var value = input
+        if !value.providerCatalog.contains(where: { $0.id == .apple }) { value.providerCatalog.append(.apple) }
+        value.selectedSTTProviderID = .apple
+        value.selectedTTTProviderID = .apple
+        // Apple Speech needs an explicit language.
+        if value.sttLanguage == .automatic { value.sttLanguage = .french }
+        return value
+    }
+
+    /// Selects a loopback remote STT profile; cleanup is off so nothing leaves the machine.
+    func remoteSTT(_ profile: RemoteProviderProfile, _ input: AppPreferences = AppPreferences(interfaceLanguage: .english)) -> AppPreferences {
+        var value = configuredForExistingAppTests(input)
+        value.providerCatalog.append(.remote(profile))
+        value.selectedSTTProviderID = .remote(profile.id)
+        value.cleanupEnabled = false
+        return value
     }
 
     private func configuredForExistingAppTests(_ input: AppPreferences) -> AppPreferences {

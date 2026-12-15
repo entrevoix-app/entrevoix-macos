@@ -255,8 +255,7 @@ final class OpenAITranscriptionServiceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: audioURL) }
 
         for (format, filename, mimeType) in [
-            (AudioUploadFormat.m4aAAC, "audio.m4a", "audio/mp4"),
-            (.flac, "audio.flac", "audio/flac")
+            (AudioUploadFormat.m4aAAC, "audio.m4a", "audio/mp4")
         ] {
             let transport = HTTPStub { request in
                 response(url: request.url!, data: Data(#"{"text":"transcribed"}"#.utf8))
@@ -298,8 +297,6 @@ final class OpenAITranscriptionServiceTests: XCTestCase {
                 XCTAssertGreaterThan(inspected.length, 0)
                 XCTAssertEqual(inspected.fileFormat.channelCount, 1)
                 XCTAssertEqual(inspected.fileFormat.sampleRate, 16_000, accuracy: 0.01)
-            case .flac:
-                XCTAssertEqual(encodedAudio.prefix(4), Data("fLaC".utf8))
             case .wav:
                 XCTFail("Expected a compressed upload format")
             }

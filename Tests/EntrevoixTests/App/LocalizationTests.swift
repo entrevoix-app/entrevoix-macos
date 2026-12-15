@@ -183,8 +183,6 @@ final class LocalizationTests: XCTestCase {
             "stt_upload_format.wav.description",
             "stt_upload_format.m4a_aac",
             "stt_upload_format.m4a_aac.description",
-            "stt_upload_format.flac",
-            "stt_upload_format.flac.description",
             "stt_upload_format.compatibility_hint",
             "error.stt_audio_encoding_failed"
         ] {

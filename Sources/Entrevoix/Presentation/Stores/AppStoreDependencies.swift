@@ -8,6 +8,10 @@ struct AppStoreDependencies {
     let textDelivery: any TextDelivering
     let cleanupPromptExportReader: any CleanupPromptExportReading
     let preferencesStore: any PreferencesStoring
+    /// The same instances the coordinators read; `PreferencesStore` keeps them current.
+    let preferencesSnapshot: PreferencesSnapshot
+    let coreSecrets: MemorySecretStore
+    let secretMigrationCopies: [UUID: UUID]
     let recordingRetention: RecordingRetentionStore
     let recordingsFolderOpener: any RecordingsFolderOpening
     let keychain: any SecretStoring
@@ -34,6 +38,9 @@ struct AppStoreDependencies {
         textDelivery: any TextDelivering,
         cleanupPromptExportReader: any CleanupPromptExportReading,
         preferencesStore: any PreferencesStoring,
+        preferencesSnapshot: PreferencesSnapshot,
+        coreSecrets: MemorySecretStore,
+        secretMigrationCopies: [UUID: UUID] = [:],
         recordingRetention: RecordingRetentionStore,
         recordingsFolderOpener: any RecordingsFolderOpening,
         keychain: any SecretStoring,
@@ -55,7 +62,7 @@ struct AppStoreDependencies {
         now: @escaping () -> Date
     ) {
         self.coordinator = coordinator; self.connectionTest = connectionTest; self.textDelivery = textDelivery; self.cleanupPromptExportReader = cleanupPromptExportReader
-        self.preferencesStore = preferencesStore; self.recordingRetention = recordingRetention; self.recordingsFolderOpener = recordingsFolderOpener; self.keychain = keychain; self.codexCredentials = codexCredentials; self.codexAuthenticator = codexAuthenticator; self.modelCatalog = modelCatalog; self.audioCaptureTrimmingResources = audioCaptureTrimmingResources; self.providerAlerts = providerAlerts
+        self.preferencesStore = preferencesStore; self.preferencesSnapshot = preferencesSnapshot; self.coreSecrets = coreSecrets; self.secretMigrationCopies = secretMigrationCopies; self.recordingRetention = recordingRetention; self.recordingsFolderOpener = recordingsFolderOpener; self.keychain = keychain; self.codexCredentials = codexCredentials; self.codexAuthenticator = codexAuthenticator; self.modelCatalog = modelCatalog; self.audioCaptureTrimmingResources = audioCaptureTrimmingResources; self.providerAlerts = providerAlerts
         self.hotkeys = hotkeys; self.launchAtLogin = launchAtLogin; self.feedback = feedback
         self.listeningIndicator = listeningIndicator; self.permissions = permissions; self.audioInputDevices = audioInputDevices; self.updater = updater; self.cleanupLibraryCloudSync = cleanupLibraryCloudSync; self.dictationDictionaryCloudSync = dictationDictionaryCloudSync; self.logStore = logStore
         self.now = now

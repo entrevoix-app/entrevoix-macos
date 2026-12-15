@@ -558,8 +558,6 @@ private extension AudioUploadFormat {
             EntrevoixLocalization.text("stt_upload_format.wav", defaultValue: "WAV (lossless)", locale: locale)
         case .m4aAAC:
             EntrevoixLocalization.text("stt_upload_format.m4a_aac", defaultValue: "M4A (AAC, 32 kb/s)", locale: locale)
-        case .flac:
-            EntrevoixLocalization.text("stt_upload_format.flac", defaultValue: "FLAC (lossless)", locale: locale)
         }
     }
 
@@ -569,8 +567,6 @@ private extension AudioUploadFormat {
             EntrevoixLocalization.text("stt_upload_format.wav.description", defaultValue: "Best compatibility and lossless audio, with the largest files.", locale: locale)
         case .m4aAAC:
             EntrevoixLocalization.text("stt_upload_format.m4a_aac.description", defaultValue: "Smallest files and faster uploads, with lossy compression and provider-dependent support.", locale: locale)
-        case .flac:
-            EntrevoixLocalization.text("stt_upload_format.flac.description", defaultValue: "Lossless audio, more compact than WAV but usually larger than AAC; provider support varies.", locale: locale)
         }
     }
 }

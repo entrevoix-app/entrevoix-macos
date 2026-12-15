@@ -1,13 +1,13 @@
 {
-  "originHash" : "e28aa649a32ed30ee213b417db649acab314cc443df8703b2ab7ee2657ddc8d1",
+  "originHash" : "90560ad82caf01abeadda1554f062b3feadf33c463d06786d708fa221957a9c3",
   "pins" : [
     {
       "identity" : "entrevoix-core",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/entrevoix-app/entrevoix-core.git",
       "state" : {
-        "revision" : "396d37757be13ef5df75a19166aa8bd37d5cad75",
-        "version" : "0.1.0"
+        "revision" : "6392d58eff6590ce498659db146c99ec64417bd4",
+        "version" : "0.2.0"
       }
     },
     {

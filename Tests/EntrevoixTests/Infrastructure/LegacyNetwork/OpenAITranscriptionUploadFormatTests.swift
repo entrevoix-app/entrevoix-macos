@@ -4,14 +4,13 @@ import Testing
 import EntrevoixKit
 @testable import Entrevoix
 
-@Test("AAC and FLAC uploads use matching multipart metadata and valid audio")
+@Test("AAC uploads use matching multipart metadata and valid audio")
 func remoteTranscriptionEncodesSelectedUploadFormat() async throws {
     let sourceURL = try makeWAVFixture()
     defer { try? FileManager.default.removeItem(at: sourceURL) }
 
     for (format, filename, mimeType, fileExtension) in [
-        (AudioUploadFormat.m4aAAC, "audio.m4a", "audio/mp4", "m4a"),
-        (.flac, "audio.flac", "audio/flac", "flac")
+        (AudioUploadFormat.m4aAAC, "audio.m4a", "audio/mp4", "m4a")
     ] {
         let transport = TranscriptionHTTPStub()
         let service = OpenAITranscriptionService(transport: transport, makeBoundary: { "Audio-Test" })
@@ -42,8 +41,6 @@ func remoteTranscriptionEncodesSelectedUploadFormat() async throws {
         switch format {
         case .m4aAAC:
             #expect(audioData.dropFirst(4).prefix(4) == Data("ftyp".utf8))
-        case .flac:
-            #expect(audioData.prefix(4) == Data("fLaC".utf8))
         case .wav:
             Issue.record("Unexpected WAV format in compression test")
         }
