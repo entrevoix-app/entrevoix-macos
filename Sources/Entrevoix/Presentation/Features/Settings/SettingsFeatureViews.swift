@@ -7,6 +7,7 @@ import SwiftUI
 struct GeneralSettingsView: View {
     @Bindable var model: AppStore
     @AppStorage(SingleKeyTrigger.defaultsKey) private var singleKeyTrigger = SingleKeyTrigger.off
+    @AppStorage(SingleKeySide.defaultsKey) private var singleKeySide = SingleKeySide.either
     @AppStorage(SingleKeyTrigger.holdDelayKey) private var singleKeyHoldDelay = SingleKeyTrigger.defaultHoldDelay
 
     var body: some View {
@@ -129,6 +130,13 @@ struct GeneralSettingsView: View {
                 Picker(EntrevoixLocalization.text("field.single_key_shortcut", defaultValue: "Single key:", locale: locale), selection: $singleKeyTrigger) {
                     ForEach(SingleKeyTrigger.allCases) { trigger in
                         Text(trigger.title(locale: locale)).tag(trigger)
+                    }
+                }
+                if singleKeyTrigger.hasSides {
+                    Picker(EntrevoixLocalization.text("field.single_key_side", defaultValue: "Side:", locale: locale), selection: $singleKeySide) {
+                        ForEach(SingleKeySide.allCases) { side in
+                            Text(side.title(locale: locale)).tag(side)
+                        }
                     }
                 }
                 if singleKeyTrigger != .off {
@@ -1359,6 +1367,16 @@ private extension SingleKeyTrigger {
         case .option: EntrevoixLocalization.text("single_key.option", defaultValue: "Option (⌥)", locale: locale)
         case .command: EntrevoixLocalization.text("single_key.command", defaultValue: "Command (⌘)", locale: locale)
         case .globe: EntrevoixLocalization.text("single_key.globe", defaultValue: "Globe (🌐 fn)", locale: locale)
+        }
+    }
+}
+
+private extension SingleKeySide {
+    func title(locale: Locale) -> String {
+        switch self {
+        case .either: EntrevoixLocalization.text("single_key_side.either", defaultValue: "Left or right", locale: locale)
+        case .left: EntrevoixLocalization.text("single_key_side.left", defaultValue: "Left", locale: locale)
+        case .right: EntrevoixLocalization.text("single_key_side.right", defaultValue: "Right", locale: locale)
         }
     }
 }

@@ -29,6 +29,7 @@ enum SingleKeyTrigger: String, CaseIterable, Identifiable {
     static let holdDelayKey = "singleKeyHoldDelay"
     static let holdDelayRange: ClosedRange<TimeInterval> = 0.1...0.5
     static let defaultHoldDelay: TimeInterval = 0.3
+    static let trackedFlags: NSEvent.ModifierFlags = [.control, .option, .command, .shift, .function]
 
     var id: Self { self }
 
@@ -51,15 +52,57 @@ enum SingleKeyTrigger: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Left and right variants both count.
-    var keyCodes: Set<UInt16> {
+    var hasSides: Bool { self == .control || self == .option || self == .command }
+
+    func keyCodes(side: SingleKeySide) -> Set<UInt16> {
+        let left: Int, right: Int
         switch self {
-        case .control: [UInt16(kVK_Control), UInt16(kVK_RightControl)]
-        case .option: [UInt16(kVK_Option), UInt16(kVK_RightOption)]
-        case .command: [UInt16(kVK_Command), UInt16(kVK_RightCommand)]
-        case .globe: [UInt16(kVK_Function)]
-        case .off: []
+        case .control: (left, right) = (kVK_Control, kVK_RightControl)
+        case .option: (left, right) = (kVK_Option, kVK_RightOption)
+        case .command: (left, right) = (kVK_Command, kVK_RightCommand)
+        case .globe: (left, right) = (kVK_Function, kVK_Function)
+        case .off: return []
         }
+        switch hasSides ? side : .either {
+        case .either: return [UInt16(left), UInt16(right)]
+        case .left: return [UInt16(left)]
+        case .right: return [UInt16(right)]
+        }
+    }
+
+    /// Device-dependent bits of NSEvent.ModifierFlags (NX_DEVICEL*/R*KEYMASK in IOLLEvent.h).
+    private var deviceMasks: (left: UInt, right: UInt)? {
+        switch self {
+        case .control: (0x0001, 0x2000)
+        case .option: (0x0020, 0x0040)
+        case .command: (0x0008, 0x0010)
+        case .globe, .off: nil
+        }
+    }
+
+    /// Whether the chosen key is held, and whether anything else is held with it.
+    /// With a side chosen, the opposite key counts as another modifier.
+    func keyState(flags: NSEvent.ModifierFlags, side: SingleKeySide) -> (triggerDown: Bool, othersDown: Bool) {
+        guard let flag = modifierFlag else { return (false, false) }
+        let held = flags.intersection(Self.trackedFlags)
+        let othersDown = !held.subtracting(flag).isEmpty
+        guard side != .either, let masks = deviceMasks else { return (held.contains(flag), othersDown) }
+        let (own, opposite) = side == .left ? (masks.left, masks.right) : (masks.right, masks.left)
+        return (flags.rawValue & own != 0, othersDown || flags.rawValue & opposite != 0)
+    }
+}
+
+enum SingleKeySide: String, CaseIterable, Identifiable {
+    case either
+    case left
+    case right
+
+    static let defaultsKey = "singleKeySide"
+
+    var id: Self { self }
+
+    static var current: Self {
+        UserDefaults.standard.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .either
     }
 }
 
@@ -72,32 +115,28 @@ struct SingleModifierPressState {
         case release
     }
 
-    static let trackedFlags: NSEvent.ModifierFlags = [.control, .option, .command, .shift, .function]
-
     private var armedToken: Int?
     private var lastToken = 0
     private(set) var isDown = false
 
-    mutating func modifiersChanged(to flags: NSEvent.ModifierFlags, trigger: NSEvent.ModifierFlags) -> Change {
-        guard !trigger.isEmpty else { return .none }
-        let held = flags.intersection(Self.trackedFlags)
-        if held == trigger {
+    mutating func modifiersChanged(triggerDown: Bool, othersDown: Bool) -> Change {
+        if triggerDown, !othersDown {
             guard armedToken == nil, !isDown else { return .none }
             lastToken += 1
             armedToken = lastToken
             return .arm(token: lastToken)
         }
         armedToken = nil
-        guard isDown, !held.contains(trigger) else { return .none }
+        guard isDown, !triggerDown else { return .none }
         isDown = false
         return .release
     }
 
     /// Any other key or click cancels a pending press. It also releases a press
     /// whose modifier-up event was lost (secure input, screen lock).
-    mutating func otherInput(flags: NSEvent.ModifierFlags, trigger: NSEvent.ModifierFlags) -> Bool {
+    mutating func otherInput(triggerDown: Bool) -> Bool {
         armedToken = nil
-        guard isDown, !flags.contains(trigger) else { return false }
+        guard isDown, !triggerDown else { return false }
         isDown = false
         return true
     }
@@ -234,19 +273,18 @@ final class HotkeyService: HotkeyHandling {
     }
 
     private func handleSingleKeyEvent(_ event: NSEvent) {
-        guard let flag = singleKeyTrigger.modifierFlag else { return }
-        handleSingleModifierEvent(event, trigger: singleKeyTrigger, flag: flag)
-    }
-
-    private func handleSingleModifierEvent(_ event: NSEvent, trigger: SingleKeyTrigger, flag: NSEvent.ModifierFlags) {
+        let trigger = singleKeyTrigger
+        guard trigger != .off else { return }
+        let side = SingleKeySide.current
+        let state = trigger.keyState(flags: event.modifierFlags, side: side)
         guard event.type == .flagsChanged,
-              trigger.keyCodes.contains(event.keyCode) || singleModifierPressState.isDown else {
-            if singleModifierPressState.otherInput(flags: event.modifierFlags, trigger: flag) {
+              trigger.keyCodes(side: side).contains(event.keyCode) || singleModifierPressState.isDown else {
+            if singleModifierPressState.otherInput(triggerDown: state.triggerDown) {
                 handleDictationKeyUp(.singleKey)
             }
             return
         }
-        switch singleModifierPressState.modifiersChanged(to: event.modifierFlags, trigger: flag) {
+        switch singleModifierPressState.modifiersChanged(triggerDown: state.triggerDown, othersDown: state.othersDown) {
         case .arm(let token):
             DispatchQueue.main.asyncAfter(deadline: .now() + SingleKeyTrigger.holdDelay) { [weak self] in
                 MainActor.assumeIsolated {

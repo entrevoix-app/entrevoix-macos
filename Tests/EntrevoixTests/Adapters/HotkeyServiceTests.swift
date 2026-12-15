@@ -1,3 +1,5 @@
+import AppKit
+import Carbon.HIToolbox
 import XCTest
 @testable import Entrevoix
 
@@ -80,52 +82,67 @@ final class HotkeyServiceTests: XCTestCase {
     func testLoneModifierHeldPastDelayPressesAndReleases() {
         var state = SingleModifierPressState()
 
-        XCTAssertEqual(state.modifiersChanged(to: .control, trigger: .control), .arm(token: 1))
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: false), .arm(token: 1))
         XCTAssertTrue(state.holdElapsed(token: 1))
-        XCTAssertEqual(state.modifiersChanged(to: [.control, .shift], trigger: .control), .none)
-        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .control), .release)
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: true), .none)
+        XCTAssertEqual(state.modifiersChanged(triggerDown: false, othersDown: false), .release)
         XCTAssertFalse(state.isDown)
     }
 
     func testModifierUsedInAChordNeverPresses() {
         var state = SingleModifierPressState()
 
-        XCTAssertEqual(state.modifiersChanged(to: .command, trigger: .command), .arm(token: 1))
-        XCTAssertFalse(state.otherInput(flags: .command, trigger: .command))
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: false), .arm(token: 1))
+        XCTAssertFalse(state.otherInput(triggerDown: true))
         XCTAssertFalse(state.holdElapsed(token: 1))
-        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .command), .none)
+        XCTAssertEqual(state.modifiersChanged(triggerDown: false, othersDown: false), .none)
     }
 
     func testAddingAnotherModifierOrReleasingEarlyCancelsTheArmedPress() {
         var state = SingleModifierPressState()
 
-        XCTAssertEqual(state.modifiersChanged(to: .option, trigger: .option), .arm(token: 1))
-        XCTAssertEqual(state.modifiersChanged(to: [.option, .shift], trigger: .option), .none)
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: false), .arm(token: 1))
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: true), .none)
         XCTAssertFalse(state.holdElapsed(token: 1))
 
-        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .option), .none)
-        XCTAssertEqual(state.modifiersChanged(to: .option, trigger: .option), .arm(token: 2))
-        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .option), .none)
+        XCTAssertEqual(state.modifiersChanged(triggerDown: false, othersDown: false), .none)
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: false), .arm(token: 2))
+        XCTAssertEqual(state.modifiersChanged(triggerDown: false, othersDown: false), .none)
         XCTAssertFalse(state.holdElapsed(token: 2))
     }
 
     func testOtherInputReleasesAPressWhoseModifierUpWasLost() {
         var state = SingleModifierPressState()
 
-        XCTAssertEqual(state.modifiersChanged(to: .control, trigger: .control), .arm(token: 1))
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: false), .arm(token: 1))
         XCTAssertTrue(state.holdElapsed(token: 1))
-        XCTAssertFalse(state.otherInput(flags: .control, trigger: .control))
+        XCTAssertFalse(state.otherInput(triggerDown: true))
         XCTAssertTrue(state.isDown)
-        XCTAssertTrue(state.otherInput(flags: [], trigger: .control))
+        XCTAssertTrue(state.otherInput(triggerDown: false))
         XCTAssertFalse(state.isDown)
-        XCTAssertEqual(state.modifiersChanged(to: .control, trigger: .control), .arm(token: 2))
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: false), .arm(token: 2))
     }
 
     func testModifierPressedWhileAnotherIsHeldDoesNotArm() {
         var state = SingleModifierPressState()
 
-        XCTAssertEqual(state.modifiersChanged(to: [.shift, .function], trigger: .function), .none)
-        XCTAssertEqual(state.modifiersChanged(to: [], trigger: []), .none)
+        XCTAssertEqual(state.modifiersChanged(triggerDown: true, othersDown: true), .none)
+        XCTAssertEqual(SingleKeyTrigger.globe.keyState(flags: [.shift, .function], side: .either).othersDown, true)
+    }
+
+    func testKeyStateTellsLeftAndRightApart() {
+        let leftCommand = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x0008)
+        let rightCommand = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 0x0010)
+        let bothCommands = NSEvent.ModifierFlags(rawValue: leftCommand.rawValue | rightCommand.rawValue)
+
+        XCTAssertTrue(SingleKeyTrigger.command.keyState(flags: leftCommand, side: .either) == (true, false))
+        XCTAssertTrue(SingleKeyTrigger.command.keyState(flags: rightCommand, side: .either) == (true, false))
+        XCTAssertTrue(SingleKeyTrigger.command.keyState(flags: leftCommand, side: .left) == (true, false))
+        XCTAssertTrue(SingleKeyTrigger.command.keyState(flags: rightCommand, side: .left) == (false, true))
+        XCTAssertTrue(SingleKeyTrigger.command.keyState(flags: bothCommands, side: .right) == (true, true))
+        XCTAssertTrue(SingleKeyTrigger.command.keyState(flags: [], side: .right) == (false, false))
+        XCTAssertEqual(SingleKeyTrigger.option.keyCodes(side: .right), [UInt16(kVK_RightOption)])
+        XCTAssertEqual(SingleKeyTrigger.globe.keyCodes(side: .left), [UInt16(kVK_Function)])
     }
 
     func testHoldDelayDefaultsAndStaysInRange() {
@@ -154,6 +171,6 @@ final class HotkeyServiceTests: XCTestCase {
         XCTAssertNil(SingleKeyTrigger.off.modifierFlag)
         defaults.set("dictation", forKey: SingleKeyTrigger.defaultsKey)
         XCTAssertEqual(SingleKeyTrigger.current, .off)
-        XCTAssertEqual(SingleKeyTrigger.command.keyCodes.count, 2)
+        XCTAssertEqual(SingleKeyTrigger.command.keyCodes(side: .either).count, 2)
     }
 }
