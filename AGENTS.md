@@ -142,7 +142,8 @@ including the listening indicator, belong under `Presentation/`.
 
 ## Dependencies
 
-- `entrevoix-core` 0.2.0, exact and tracked in `Package.resolved`.
+- `entrevoix-core` 0.3.0, exact and tracked in `Package.resolved`. It ships the Rust core as a prebuilt static `EntrevoixCoreFFI.xcframework` release asset plus its generated UniFFI bindings; `verify-app-bundle.sh` rejects a dynamically linked `libentrevoix_ffi`.
+- To change the core, edit `../entrevoix-core`, regenerate the bindings and framework with its `scripts/build-xcframework.sh`, then build this app against it with `swift package edit entrevoix-core --path ../entrevoix-core` and `ENTREVOIX_CORE_LOCAL=1`. Release a new core tag, bump the exact pin here, update `Package.resolved` and `RustCoreLinkTests`, and run `swift package unedit entrevoix-core` before committing.
 - `KeyboardShortcuts` 1.10.0, exact and tracked in `Package.resolved`.
 - `Sparkle` 2.9.5, exact and tracked in `Package.resolved`.
 - Networking and audio use Apple frameworks; do not add a third-party HTTP or recording layer without a concrete need.
@@ -152,7 +153,7 @@ When changing dependencies, preserve exact pinning unless the task explicitly ca
 ## Testing and change discipline
 
 - CI treats warnings as errors and runs on `macos-26`.
-- `./Scripts/check-coverage.sh` enforces 80% line coverage for selected testable application/infrastructure logic. Until `entrevoix-core` CI gates its Swift coverage, it also runs the pinned checkout's tests and enforces 85% for `EntrevoixKit`.
+- `./Scripts/check-coverage.sh` enforces 80% line coverage for selected testable application/infrastructure logic (`APPLICATION_PATTERN` in `Scripts/coverage-report.py`, including `CloudSyncJournal`); `python3 Scripts/test-coverage.py` self-tests that collector. `entrevoix-core` CI owns the 85% `EntrevoixKit` and Rust coverage gates.
 - Prefer deterministic protocol-backed tests over live microphone, network, Keychain UI, Accessibility prompts, global events, or sleeps. Inject clocks/sleep and use spies/fakes already present in test support.
 - Add regression tests for state transitions, cancellation, stale sessions, secret/log redaction, preference decoding, localization keys, AX focus variants, secure-field fallback, web-editor paste, and indicator task/position behavior when those areas change.
 - Interactive validation is still required for macOS integration: global key down/up in background apps, microphone and Accessibility prompts, caret placement across native/Chromium/Electron apps, sound feedback, launch at login, and Sparkle update UI.

@@ -168,6 +168,17 @@ macOS integration behavior.
 Select the full Xcode toolchain with `xcode-select` or `DEVELOPER_DIR` before
 running the app scripts.
 
+Domain and application logic lives in the Rust
+[`entrevoix-core`](https://github.com/entrevoix-app/entrevoix-core) package,
+pinned here to exactly 0.3.0. To try core changes locally, build its framework
+with `scripts/build-xcframework.sh` in `../entrevoix-core`, then run
+`swift package edit entrevoix-core --path ../entrevoix-core` here and build with
+`ENTREVOIX_CORE_LOCAL=1`. Ship them by tagging a core release and bumping the
+pin.
+
+`./Scripts/check-coverage.sh` enforces 80% line coverage for the selected
+application logic; `entrevoix-core` CI enforces its own coverage gates.
+
 To assemble and verify the development bundle without opening it:
 
 ```shell
