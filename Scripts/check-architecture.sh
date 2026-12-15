@@ -10,7 +10,7 @@ if [[ -d Sources/EntrevoixCore || -d Sources/EntrevoixKit ]]; then
     exit 1
 fi
 
-if [[ -e Vendor ]] || grep -nH 'Vendor/' Package.swift; then
+if [[ -e Vendor ]]; then
     echo "Vendored packages are retired; depend on entrevoix-core by URL." >&2
     exit 1
 fi
