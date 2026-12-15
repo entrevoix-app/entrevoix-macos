@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import sys
 
+# shortcut: EntrevoixKit is gated here until entrevoix-core CI enforces its 85% Swift floor; drop after the pin bump.
+KIT = '/.build/checkouts/entrevoix-core/apple/Sources/EntrevoixKit/'
 APPLICATION_PATTERN = r'(/Sources/Entrevoix/(Presentation/Stores/[^/]+|Adapters/(Accessibility/FocusedTextElementResolver|Codex/CodexCleanupService|Delivery/TextDelivery|Providers/ProviderRouters|LegacyNetwork/(OpenAITextCleanupService|OpenAITranscriptionService|RemoteModelCatalogClient|SafeNetworkSession)))|/apple/Sources/EntrevoixAppleKit/(KeychainStore|UserDefaultsPreferencesStore))\.swift$'
 
 
@@ -47,7 +49,7 @@ def main():
             for entry in data['data']:
                 for source in entry['files']:
                     filename = str((args.repository_root / source['filename']).resolve())
-                    if not re.search(APPLICATION_PATTERN, filename):
+                    if KIT not in filename and not re.search(APPLICATION_PATTERN, filename):
                         continue
                     executable, covered = source_lines(source['segments'])
                     union = files.setdefault(filename, (set(), set()))
@@ -58,9 +60,9 @@ def main():
         return 1
 
     failure = 0
-    # EntrevoixKit coverage belongs to entrevoix-core CI, next to the code it measures.
-    for label, threshold in (('Testable application logic', 80),):
-        selected = files
+    for label, kit, threshold in (('EntrevoixKit', True, 85),
+                                  ('Testable application logic', False, 80)):
+        selected = {name: lines for name, lines in files.items() if (KIT in name) == kit}
         total = sum(len(lines[0]) for lines in selected.values())
         covered = sum(len(lines[1]) for lines in selected.values())
         if total == 0:
