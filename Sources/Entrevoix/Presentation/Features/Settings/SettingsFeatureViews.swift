@@ -6,6 +6,7 @@ import SwiftUI
 
 struct GeneralSettingsView: View {
     @Bindable var model: AppStore
+    @AppStorage(SingleKeyTrigger.defaultsKey) private var singleKeyTrigger = SingleKeyTrigger.off
 
     var body: some View {
         let locale = model.interfaceLocale
@@ -124,6 +125,18 @@ struct GeneralSettingsView: View {
             Section(EntrevoixLocalization.text("settings.global_shortcut", defaultValue: "Global Shortcuts", locale: locale)) {
                 KeyboardShortcuts.Recorder(EntrevoixLocalization.text("field.primary_shortcut", defaultValue: "Primary shortcut:", locale: locale), name: .dictation)
                 KeyboardShortcuts.Recorder(EntrevoixLocalization.text("field.secondary_shortcut", defaultValue: "Secondary shortcut (optional):", locale: locale), name: .dictationSecondary)
+                Picker(EntrevoixLocalization.text("field.single_key_shortcut", defaultValue: "Single key:", locale: locale), selection: $singleKeyTrigger) {
+                    ForEach(SingleKeyTrigger.allCases) { trigger in
+                        Text(EntrevoixLocalization.text("single_key.\(trigger.rawValue)", defaultValue: trigger.rawValue.capitalized, locale: locale)).tag(trigger)
+                    }
+                }
+                Text(EntrevoixLocalization.text(
+                    "settings.single_key_hint",
+                    defaultValue: "Hold a modifier key alone for a moment. Requires Accessibility permission. For Globe, set System Settings › Keyboard › “Press 🌐 key to” to “Do Nothing”; for Dictation, turn off the system dictation shortcut.",
+                    locale: locale
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 Picker(EntrevoixLocalization.text("menu.mode", defaultValue: "Mode", locale: locale), selection: Binding(
                     get: { model.mode },
                     set: { model.setMode($0) }

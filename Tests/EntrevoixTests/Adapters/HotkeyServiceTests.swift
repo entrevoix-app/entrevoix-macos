@@ -76,4 +76,57 @@ final class HotkeyServiceTests: XCTestCase {
         XCTAssertFalse(state.handleKeyUp(for: .primary))
         XCTAssertTrue(state.handleKeyUp(for: .secondary))
     }
+
+    func testLoneModifierHeldPastDelayPressesAndReleases() {
+        var state = SingleModifierPressState()
+
+        XCTAssertEqual(state.modifiersChanged(to: .control, trigger: .control), .arm(token: 1))
+        XCTAssertTrue(state.holdElapsed(token: 1))
+        XCTAssertEqual(state.modifiersChanged(to: [.control, .shift], trigger: .control), .none)
+        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .control), .release)
+        XCTAssertFalse(state.isDown)
+    }
+
+    func testModifierUsedInAChordNeverPresses() {
+        var state = SingleModifierPressState()
+
+        XCTAssertEqual(state.modifiersChanged(to: .command, trigger: .command), .arm(token: 1))
+        state.otherInput()
+        XCTAssertFalse(state.holdElapsed(token: 1))
+        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .command), .none)
+    }
+
+    func testAddingAnotherModifierOrReleasingEarlyCancelsTheArmedPress() {
+        var state = SingleModifierPressState()
+
+        XCTAssertEqual(state.modifiersChanged(to: .option, trigger: .option), .arm(token: 1))
+        XCTAssertEqual(state.modifiersChanged(to: [.option, .shift], trigger: .option), .none)
+        XCTAssertFalse(state.holdElapsed(token: 1))
+
+        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .option), .none)
+        XCTAssertEqual(state.modifiersChanged(to: .option, trigger: .option), .arm(token: 2))
+        XCTAssertEqual(state.modifiersChanged(to: [], trigger: .option), .none)
+        XCTAssertFalse(state.holdElapsed(token: 2))
+    }
+
+    func testModifierPressedWhileAnotherIsHeldDoesNotArm() {
+        var state = SingleModifierPressState()
+
+        XCTAssertEqual(state.modifiersChanged(to: [.shift, .function], trigger: .function), .none)
+        XCTAssertEqual(state.modifiersChanged(to: [], trigger: []), .none)
+    }
+
+    func testSingleKeyTriggerReadsStoredChoice() {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: SingleKeyTrigger.defaultsKey)
+        defer { defaults.set(previous, forKey: SingleKeyTrigger.defaultsKey) }
+
+        defaults.removeObject(forKey: SingleKeyTrigger.defaultsKey)
+        XCTAssertEqual(SingleKeyTrigger.current, .off)
+        defaults.set("globe", forKey: SingleKeyTrigger.defaultsKey)
+        XCTAssertEqual(SingleKeyTrigger.current, .globe)
+        XCTAssertEqual(SingleKeyTrigger.globe.modifierFlag, .function)
+        XCTAssertNil(SingleKeyTrigger.dictation.modifierFlag)
+        XCTAssertEqual(SingleKeyTrigger.command.keyCodes.count, 2)
+    }
 }

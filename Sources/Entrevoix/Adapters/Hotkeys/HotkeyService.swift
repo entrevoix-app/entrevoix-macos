@@ -1,3 +1,5 @@
+import AppKit
+import Carbon.HIToolbox
 import KeyboardShortcuts
 
 @preconcurrency import EntrevoixCore
@@ -12,6 +14,91 @@ extension KeyboardShortcuts.Name {
 enum DictationShortcutSource: Hashable {
     case primary
     case secondary
+    case singleKey
+}
+
+/// A lone key that triggers dictation alongside the recorded shortcuts.
+enum SingleKeyTrigger: String, CaseIterable, Identifiable {
+    case off
+    case control
+    case option
+    case command
+    case globe
+    case dictation
+
+    static let defaultsKey = "singleKeyDictationTrigger"
+    static let dictationKeyCode: UInt16 = 176
+
+    var id: Self { self }
+
+    static var current: Self {
+        UserDefaults.standard.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .off
+    }
+
+    var modifierFlag: NSEvent.ModifierFlags? {
+        switch self {
+        case .control: .control
+        case .option: .option
+        case .command: .command
+        case .globe: .function
+        case .off, .dictation: nil
+        }
+    }
+
+    /// Left and right variants both count.
+    var keyCodes: Set<UInt16> {
+        switch self {
+        case .control: [UInt16(kVK_Control), UInt16(kVK_RightControl)]
+        case .option: [UInt16(kVK_Option), UInt16(kVK_RightOption)]
+        case .command: [UInt16(kVK_Command), UInt16(kVK_RightCommand)]
+        case .globe: [UInt16(kVK_Function)]
+        case .dictation: [Self.dictationKeyCode]
+        case .off: []
+        }
+    }
+}
+
+/// Turns a lone modifier into a press only when it is held alone for a moment,
+/// so Cmd+C, Option+E or Ctrl+click never start a dictation.
+struct SingleModifierPressState {
+    enum Change: Equatable {
+        case none
+        case arm(token: Int)
+        case release
+    }
+
+    static let holdDelay: TimeInterval = 0.3
+    static let trackedFlags: NSEvent.ModifierFlags = [.control, .option, .command, .shift, .function]
+
+    private var armedToken: Int?
+    private var lastToken = 0
+    private(set) var isDown = false
+
+    mutating func modifiersChanged(to flags: NSEvent.ModifierFlags, trigger: NSEvent.ModifierFlags) -> Change {
+        guard !trigger.isEmpty else { return .none }
+        let held = flags.intersection(Self.trackedFlags)
+        if held == trigger {
+            guard armedToken == nil, !isDown else { return .none }
+            lastToken += 1
+            armedToken = lastToken
+            return .arm(token: lastToken)
+        }
+        armedToken = nil
+        guard isDown, !held.contains(trigger) else { return .none }
+        isDown = false
+        return .release
+    }
+
+    mutating func otherInput() {
+        armedToken = nil
+    }
+
+    mutating func holdElapsed(token: Int) -> Bool {
+        guard armedToken == token else { return false }
+        armedToken = nil
+        isDown = true
+        return true
+    }
 }
 
 struct DictationShortcutPressState {
@@ -62,6 +149,8 @@ final class HotkeyService: HotkeyHandling {
     }
     private var escapeRegistration = EscapeHotkeyRegistrationState()
     private var dictationShortcutPressState = DictationShortcutPressState()
+    private var singleModifierPressState = SingleModifierPressState()
+    private var singleKeyIsDown = false
 
     init() {
         // RegisterEventHotKey can fail silently when called while SwiftUI is still
@@ -98,6 +187,69 @@ final class HotkeyService: HotkeyHandling {
             self?.onEscape?()
         }
         updateEscapeRegistration(escapeRegistration.install())
+        installSingleKeyMonitors()
+    }
+
+    private func installSingleKeyMonitors() {
+        let mask: NSEvent.EventTypeMask = [
+            .flagsChanged, .keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown
+        ]
+        // Global monitors see other apps' events (Accessibility required);
+        // the local one covers Entrevoix's own windows. Both run on main.
+        NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleSingleKeyEvent(event) }
+        }
+        NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleSingleKeyEvent(event) }
+            return event
+        }
+    }
+
+    private func handleSingleKeyEvent(_ event: NSEvent) {
+        let trigger = SingleKeyTrigger.current
+        if trigger == .dictation {
+            handleDictationKeyEvent(event)
+        } else if let flag = trigger.modifierFlag {
+            handleSingleModifierEvent(event, trigger: trigger, flag: flag)
+        }
+    }
+
+    // shortcut: keyCode 176 is the Dictation (🎤) key as reported by community tools,
+    // not verified on every keyboard; the system dictation still opens unless its
+    // shortcut is turned off. Upgrade to an active CGEventTap if it must be swallowed.
+    private func handleDictationKeyEvent(_ event: NSEvent) {
+        guard SingleKeyTrigger.dictation.keyCodes.contains(event.keyCode) else { return }
+        switch event.type {
+        case .keyDown where !singleKeyIsDown:
+            singleKeyIsDown = true
+            handleDictationKeyDown(.singleKey)
+        case .keyUp where singleKeyIsDown:
+            singleKeyIsDown = false
+            handleDictationKeyUp(.singleKey)
+        default:
+            break
+        }
+    }
+
+    private func handleSingleModifierEvent(_ event: NSEvent, trigger: SingleKeyTrigger, flag: NSEvent.ModifierFlags) {
+        guard event.type == .flagsChanged,
+              trigger.keyCodes.contains(event.keyCode) || singleModifierPressState.isDown else {
+            singleModifierPressState.otherInput()
+            return
+        }
+        switch singleModifierPressState.modifiersChanged(to: event.modifierFlags, trigger: flag) {
+        case .arm(let token):
+            DispatchQueue.main.asyncAfter(deadline: .now() + SingleModifierPressState.holdDelay) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.singleModifierPressState.holdElapsed(token: token) else { return }
+                    self.handleDictationKeyDown(.singleKey)
+                }
+            }
+        case .release:
+            handleDictationKeyUp(.singleKey)
+        case .none:
+            break
+        }
     }
 
     private func updateEscapeRegistration(_ isEnabled: Bool?) {
