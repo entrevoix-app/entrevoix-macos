@@ -3,68 +3,129 @@ import EntrevoixCore
 import Foundation
 
 @MainActor
-protocol CleanupLibraryCloudStoring {
-    func bootstrap(localLibrary: CleanupLibrary, seedLocalLibrary: Bool) async throws -> CleanupLibrary
-    func fetchLibrary() async throws -> CleanupLibrary?
-    func saveLibrary(_ library: CleanupLibrary, replacing previousLibrary: CleanupLibrary?) async throws
-    func ensureSubscription(id: String) async throws
-}
-
-@MainActor
 final class CleanupLibraryCloudSync {
     nonisolated static let subscriptionID = "cleanup-library-v2-macos"
     var onRemoteLibrary: ((CleanupLibrary) -> Void)?
 
     private let store: any CleanupLibraryCloudStoring
-    private var lastLibrary: CleanupLibrary?
-    private var initialSyncTask: Task<Void, Never>?
-    private var publishTask: Task<Void, Never>?
+    let journal: CloudSyncJournal
+    let logger: any LogWriting
+    private var worker: Task<Void, Never>?
+    private var queued = false
+    private var needsBootstrap = false
+    private var needsSubscription = false
 
-    init(store: any CleanupLibraryCloudStoring = CloudKitCleanupLibraryStore()) {
+    convenience init(store: any CleanupLibraryCloudStoring = CloudKitCleanupLibraryStore()) {
+        let logger = CloudSyncNullLogger()
+        self.init(store: store, journal: CloudSyncJournal(logger: logger), logger: logger)
+    }
+
+    init(store: any CleanupLibraryCloudStoring = CloudKitCleanupLibraryStore(),
+         journal: CloudSyncJournal, logger: any LogWriting) {
         self.store = store
+        self.journal = journal
+        self.logger = logger
     }
 
     deinit {
-        initialSyncTask?.cancel()
-        publishTask?.cancel()
+        worker?.cancel()
     }
 
     func start(with localLibrary: CleanupLibrary, seedLocalLibrary: Bool) {
-        initialSyncTask?.cancel()
-        initialSyncTask = Task { @MainActor [weak self, store] in
-            do {
-                try await store.ensureSubscription(id: Self.subscriptionID)
-                let library = try await store.bootstrap(localLibrary: localLibrary, seedLocalLibrary: seedLocalLibrary)
-                guard !Task.isCancelled else { return }
-                self?.lastLibrary = library
-                self?.onRemoteLibrary?(library)
-            } catch { }
+        guard journal.prepareCleanup() else { return }
+        if journal.cleanup?.confirmed == nil, seedLocalLibrary {
+            guard journal.recordCleanup(previous: journal.cleanup!.desired, desired: localLibrary) else { return }
         }
+        needsBootstrap = true
+        needsSubscription = true
+        enqueue()
     }
 
     func publish(_ preferences: AppPreferences) {
+        guard journal.prepareCleanup() else { return }
         let library = CleanupLibrary(prompts: preferences.cleanupPrompts, workflows: preferences.cleanupWorkflows)
-        let previousLibrary = lastLibrary
-        publishTask?.cancel()
-        publishTask = Task { @MainActor [weak self, store] in
-            do {
-                let replacement = if let previousLibrary { previousLibrary } else { try await store.fetchLibrary() }
-                try await store.saveLibrary(library, replacing: replacement)
-                guard !Task.isCancelled else { return }
-                self?.lastLibrary = library
-            } catch { }
-        }
+        guard journal.recordCleanup(previous: journal.cleanup!.desired, desired: library) else { return }
+        enqueue()
     }
 
     func refresh() {
-        initialSyncTask?.cancel()
-        initialSyncTask = Task { @MainActor [weak self, store] in
-            do {
-                guard let library = try await store.fetchLibrary(), !Task.isCancelled else { return }
-                self?.lastLibrary = library
-                self?.onRemoteLibrary?(library)
-            } catch { }
+        guard journal.prepareCleanup() else { return }
+        enqueue()
+    }
+
+    private func enqueue() {
+        queued = true
+        guard worker == nil else { return }
+        worker = Task { @MainActor [weak self] in
+            await self?.run()
         }
+    }
+
+    private func run() async {
+        defer { worker = nil }
+        while queued, journal.isAvailable, !Task.isCancelled {
+            queued = false
+            if needsSubscription {
+                needsSubscription = false
+                do { try await store.ensureSubscription(id: Self.subscriptionID) }
+                catch { logger.log("Cloud sync subscription failed.") }
+            }
+            do {
+                var bootstrapped: CleanupLibrary?
+                if needsBootstrap {
+                    bootstrapped = try await store.bootstrap(
+                        localLibrary: CleanupLibrary(prompts: [], workflows: []), seedLocalLibrary: false)
+                    needsBootstrap = false
+                }
+                guard journal.isAvailable, !Task.isCancelled else { return }
+                let remote: CleanupLibrary?
+                if let bootstrapped, let state = journal.cleanup, !hasPending(state) {
+                    remote = bootstrapped
+                } else {
+                    remote = try await store.fetchLibrary()
+                }
+                guard journal.isAvailable, !Task.isCancelled, let state = journal.cleanup else { return }
+                let baseline = remote ?? CleanupLibrary(prompts: [], workflows: [])
+                let merged = CleanupLibrary(
+                    prompts: merge(baseline.prompts, upserts: state.pendingPromptUpserts,
+                                   deletes: state.pendingPromptDeletes, order: state.promptOrder),
+                    workflows: merge(baseline.workflows, upserts: state.pendingWorkflowUpserts,
+                                     deletes: state.pendingWorkflowDeletes, order: state.workflowOrder))
+                let pending = hasPending(state)
+                if pending {
+                    guard journal.updateCleanupDesired(merged, revision: state.revision) else { return }
+                } else {
+                    guard journal.acknowledgeCleanup(merged, revision: state.revision) else { return }
+                }
+                onRemoteLibrary?(merged)
+                if pending {
+                    try await store.saveLibrary(merged, replacing: remote)
+                    guard journal.isAvailable, !Task.isCancelled else { return }
+                    journal.acknowledgeCleanup(merged, revision: state.revision)
+                }
+            } catch {
+                logger.log("Cloud sync failed; pending changes retained.")
+            }
+        }
+    }
+
+    private func hasPending(_ state: CloudSyncJournal.CleanupState) -> Bool {
+        !state.pendingPromptUpserts.isEmpty || !state.pendingPromptDeletes.isEmpty
+            || !state.pendingWorkflowUpserts.isEmpty || !state.pendingWorkflowDeletes.isEmpty
+            || state.promptOrder != nil || state.workflowOrder != nil
+    }
+
+    private func merge<Item: Identifiable>(_ remote: [Item], upserts: [Item], deletes: [UUID],
+                                          order: [UUID]?) -> [Item] where Item.ID == UUID {
+        var values = remote.filter { !deletes.contains($0.id) }
+        for item in upserts {
+            values.removeAll { $0.id == item.id }
+            values.append(item)
+        }
+        guard let order else { return values }
+        let unaffected = values.filter { !order.contains($0.id) }
+        let ordered = order.compactMap { id in values.first { $0.id == id } }
+        return unaffected + ordered
     }
 }
 
@@ -80,10 +141,18 @@ final class CloudKitCleanupLibraryStore: CleanupLibraryCloudStoring {
     private static let orderKey = "order"
     private static let tombstoneKey = "tombstone"
 
-    private let database: CKDatabase
+    private let database: CKDatabase?
+    private let access: CloudKitRecordAccess
 
-    init() { database = CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase }
-    init(database: CKDatabase) { self.database = database }
+    convenience init() { self.init(database: CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase) }
+    init(database: CKDatabase) {
+        self.database = database
+        access = CloudKitRecordAccess(database: database)
+    }
+    init(access: CloudKitRecordAccess) {
+        database = nil
+        self.access = access
+    }
 
     func bootstrap(localLibrary: CleanupLibrary, seedLocalLibrary: Bool) async throws -> CleanupLibrary {
         if let library = try await fetchV2Library() { return library }
@@ -101,18 +170,21 @@ final class CloudKitCleanupLibraryStore: CleanupLibraryCloudStoring {
         var records = [markerRecord()]
         let oldPrompts = Dictionary(uniqueKeysWithValues: (previousLibrary?.prompts ?? []).map { ($0.id, $0) })
         let oldWorkflows = Dictionary(uniqueKeysWithValues: (previousLibrary?.workflows ?? []).map { ($0.id, $0) })
-        for (index, prompt) in library.prompts.enumerated() where oldPrompts[prompt.id] != prompt || previousLibrary == nil {
+        let previousPromptOrders = Dictionary(uniqueKeysWithValues: (previousLibrary?.prompts ?? []).enumerated().map { ($0.element.id, $0.offset) })
+        let previousWorkflowOrders = Dictionary(uniqueKeysWithValues: (previousLibrary?.workflows ?? []).enumerated().map { ($0.element.id, $0.offset) })
+        for (index, prompt) in library.prompts.enumerated() where oldPrompts[prompt.id] != prompt || previousPromptOrders[prompt.id] != index {
             records.append(try itemRecord(prompt, order: index))
         }
-        for (index, workflow) in library.workflows.enumerated() where oldWorkflows[workflow.id] != workflow || previousLibrary == nil {
+        for (index, workflow) in library.workflows.enumerated() where oldWorkflows[workflow.id] != workflow || previousWorkflowOrders[workflow.id] != index {
             records.append(try itemRecord(workflow, order: index))
         }
         for id in Set(oldPrompts.keys).subtracting(library.prompts.map(\.id)) { records.append(tombstoneRecord(kind: .prompt, id: id)) }
         for id in Set(oldWorkflows.keys).subtracting(library.workflows.map(\.id)) { records.append(tombstoneRecord(kind: .workflow, id: id)) }
-        _ = try await database.modifyRecords(saving: records, deleting: [], savePolicy: .allKeys, atomically: false)
+        try await access.save(records)
     }
 
     func ensureSubscription(id: String) async throws {
+        guard let database else { throw CKError(.internalError) }
         do {
             _ = try await database.subscription(for: CKSubscription.ID(id))
             return
@@ -127,21 +199,37 @@ final class CloudKitCleanupLibraryStore: CleanupLibraryCloudStoring {
     }
 
     private func fetchV2Library() async throws -> CleanupLibrary? {
-        let (results, _) = try await database.records(matching: CKQuery(recordType: Self.itemRecordType, predicate: NSPredicate(value: true)))
+        try Task.checkCancellation()
+        var page = try await access.query(CKQuery(recordType: Self.itemRecordType, predicate: NSPredicate(value: true)))
+        try Task.checkCancellation()
         var marker = false
         var prompts = [(Int, CleanupPrompt)]()
         var workflows = [(Int, CleanupWorkflow)]()
-        for (_, result) in results {
-            let record = try result.get()
-            if record.recordID.recordName == Self.markerRecordName { marker = true; continue }
-            guard (record[Self.tombstoneKey] as? NSNumber)?.boolValue != true,
-                  let kind = ItemKind(rawValue: record[Self.kindKey] as? String ?? ""),
-                  let payload = record[Self.payloadKey] as? Data else { continue }
-            let order = record[Self.orderKey] as? Int ?? .max
-            switch kind {
-            case .prompt: prompts.append((order, try JSONDecoder().decode(CleanupPrompt.self, from: payload)))
-            case .workflow: workflows.append((order, try JSONDecoder().decode(CleanupWorkflow.self, from: payload)))
+        var promptIDs = Set<UUID>()
+        var workflowIDs = Set<UUID>()
+        while true {
+            for (_, result) in page.results {
+                let record = try result.get()
+                if record.recordID.recordName == Self.markerRecordName { marker = true; continue }
+                if (record[Self.tombstoneKey] as? NSNumber)?.boolValue == true { continue }
+                guard let kind = ItemKind(rawValue: record[Self.kindKey] as? String ?? ""),
+                      let payload = record[Self.payloadKey] as? Data else { throw CloudKitRecordAccessError.invalidRecord }
+                let order = record[Self.orderKey] as? Int ?? .max
+                switch kind {
+                case .prompt:
+                    guard let prompt = try? JSONDecoder().decode(CleanupPrompt.self, from: payload) else { throw CloudKitRecordAccessError.invalidRecord }
+                    guard promptIDs.insert(prompt.id).inserted else { throw CloudKitRecordAccessError.duplicateIdentifier }
+                    prompts.append((order, prompt))
+                case .workflow:
+                    guard let workflow = try? JSONDecoder().decode(CleanupWorkflow.self, from: payload) else { throw CloudKitRecordAccessError.invalidRecord }
+                    guard workflowIDs.insert(workflow.id).inserted else { throw CloudKitRecordAccessError.duplicateIdentifier }
+                    workflows.append((order, workflow))
+                }
             }
+            guard let next = page.next else { break }
+            try Task.checkCancellation()
+            page = try await next()
+            try Task.checkCancellation()
         }
         guard marker else { return nil }
         return CleanupLibrary(
@@ -152,10 +240,18 @@ final class CloudKitCleanupLibraryStore: CleanupLibraryCloudStoring {
 
     private func fetchLegacyLibrary() async throws -> CleanupLibrary? {
         do {
-            let record = try await database.record(for: CKRecord.ID(recordName: Self.legacyRecordName))
-            guard record.recordType == Self.legacyRecordType, let payload = record[Self.payloadKey] as? Data else { return nil }
-            return try JSONDecoder().decode(CleanupLibrary.self, from: payload)
-        } catch let error as CKError where error.code == .unknownItem { return nil }
+            try Task.checkCancellation()
+            let record = try await access.record(CKRecord.ID(recordName: Self.legacyRecordName))
+            try Task.checkCancellation()
+            guard record.recordType == Self.legacyRecordType, let payload = record[Self.payloadKey] as? Data,
+                  let library = try? JSONDecoder().decode(CleanupLibrary.self, from: payload) else { throw CloudKitRecordAccessError.invalidRecord }
+            guard Set(library.prompts.map(\.id)).count == library.prompts.count,
+                  Set(library.workflows.map(\.id)).count == library.workflows.count else { throw CloudKitRecordAccessError.duplicateIdentifier }
+            return library
+        } catch let error as CKError where error.code == .unknownItem {
+            try Task.checkCancellation()
+            return nil
+        }
     }
 
     private func markerRecord() -> CKRecord { CKRecord(recordType: Self.itemRecordType, recordID: CKRecord.ID(recordName: Self.markerRecordName)) }

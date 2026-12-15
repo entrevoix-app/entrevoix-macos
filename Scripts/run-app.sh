@@ -33,10 +33,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-swift build --package-path "$repository_directory"
-binary_directory=$(swift build --package-path "$repository_directory" --show-bin-path)
+# Swift 6.4 defaults to the swiftbuild system, which precompiles the .xcstrings this script compiles itself.
+swift build --package-path "$repository_directory" --build-system native
+binary_directory=$(swift build --package-path "$repository_directory" --build-system native --show-bin-path)
 "$repository_directory/Scripts/patch-keyboard-shortcuts-resources.sh"
-swift build --package-path "$repository_directory"
+swift build --package-path "$repository_directory" --build-system native
 application_path="$binary_directory/Entrevoix.app"
 contents_path="$application_path/Contents"
 

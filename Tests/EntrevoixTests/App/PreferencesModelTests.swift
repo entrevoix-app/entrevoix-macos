@@ -5,6 +5,306 @@ import EntrevoixCore
 
 final class PreferencesStoreTests: XCTestCase {
     @MainActor
+    func testRepeatedReadFailuresPreserveUneditedSecrets() {
+        let fixture = SecretReadFailureFixture()
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: fixture.preferences)
+
+        model.flushPendingWrites()
+        model.flushPendingWrites()
+
+        XCTAssertEqual(keychain.reads.count, 3)
+        XCTAssertTrue(keychain.successfulReads.isEmpty)
+        XCTAssertTrue(keychain.saves.isEmpty)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+        XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+
+        keychain.readFails = false
+        model.flushPendingWrites()
+
+        XCTAssertEqual(keychain.saves.count, 1)
+        XCTAssertTrue(keychain.saves.last == fixture.backend)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.aID)) == fixture.a)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.bID)) == fixture.b)
+        XCTAssertNil(model.persistenceError)
+    }
+
+    @MainActor
+    func testPendingThirdProviderSecretSurvivesRepeatedReadFailures() {
+        let fixture = SecretReadFailureFixture()
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: fixture.preferences)
+
+        model.setAPIKey(fixture.c, for: .remote(fixture.cID), to: .debounced)
+        model.flushPendingWrites()
+        model.flushPendingWrites()
+
+        XCTAssertTrue(keychain.saves.isEmpty)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.cID)) == fixture.c)
+        XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+
+        keychain.readFails = false
+        model.flushPendingWrites()
+
+        let expected = [fixture.aID: fixture.a, fixture.bID: fixture.b, fixture.cID: fixture.c]
+        XCTAssertEqual(keychain.saves.count, 1)
+        XCTAssertTrue(keychain.saves.last == expected)
+        XCTAssertTrue(keychain.backend == expected)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.cID)) == fixture.c)
+        XCTAssertNil(model.persistenceError)
+    }
+
+    @MainActor
+    func testPendingThirdProviderSecretSurvivesReadRecoveryAndSaveFailure() {
+        let fixture = SecretReadFailureFixture()
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: fixture.preferences)
+        model.setAPIKey(fixture.c, for: .remote(fixture.cID), to: .debounced)
+        model.flushPendingWrites()
+        model.flushPendingWrites()
+
+        XCTAssertTrue(keychain.saves.isEmpty)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.cID)) == fixture.c)
+        XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+
+        keychain.readFails = false
+        keychain.saveFails = true
+        model.flushPendingWrites()
+
+        let expected = [fixture.aID: fixture.a, fixture.bID: fixture.b, fixture.cID: fixture.c]
+        XCTAssertEqual(keychain.saves.count, 1)
+        XCTAssertTrue(keychain.saves.last == expected)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.cID)) == fixture.c)
+        XCTAssertEqual(model.persistenceError, .keychainSaveFailed)
+
+        keychain.saveFails = false
+        model.flushPendingWrites()
+
+        XCTAssertEqual(keychain.saves.count, 2)
+        XCTAssertTrue(keychain.saves.allSatisfy { $0 == expected })
+        XCTAssertTrue(keychain.backend == expected)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.cID)) == fixture.c)
+        XCTAssertNil(model.persistenceError)
+    }
+
+    @MainActor
+    func testPendingEmptySecretRequiresCompleteReadBeforeImmediateSave() {
+        let fixture = SecretReadFailureFixture()
+        let migrationSourceID = UUID()
+        var preferences = fixture.preferences
+        preferences.secretMigrationCopies = [fixture.bID: migrationSourceID]
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences)
+        model.setAPIKey("", for: .remote(fixture.aID), to: .debounced)
+
+        model.saveSecretsImmediately()
+
+        XCTAssertTrue(keychain.saves.isEmpty)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+        XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+
+        keychain.readFails = false
+        model.saveSecretsImmediately()
+
+        let expected = [fixture.aID: "", fixture.bID: fixture.b]
+        XCTAssertEqual(keychain.successfulReads.count, 1)
+        XCTAssertEqual(Set(keychain.successfulReads.last ?? []), Set([fixture.aID, fixture.bID, fixture.cID, migrationSourceID]))
+        XCTAssertEqual(keychain.saves.count, 1)
+        XCTAssertTrue(keychain.successfulReadsAtSave == [1])
+        XCTAssertTrue(keychain.saves.last == expected)
+        XCTAssertTrue(keychain.backend == expected)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.aID)).isEmpty)
+        XCTAssertNil(model.persistenceError)
+    }
+
+    @MainActor
+    func testDebouncedPreferenceWritesRemainIndependentOfSecretReadAndSaveFailures() {
+        for readFails in [true, false] {
+            let fixture = SecretReadFailureFixture()
+            let store = PreferencesStoreSpy()
+            let keychain = ReadFailingSecretStore(backend: fixture.backend)
+            keychain.readFails = readFails
+            keychain.saveFails = !readFails
+            let model = PreferencesStore(preferencesStore: store, keychain: keychain, initialPreferences: fixture.preferences)
+            var updated = fixture.preferences
+            updated.schemaVersion = AppPreferences.currentSchemaVersion - 1
+            updated.playFeedbackSounds.toggle()
+
+            model.update(updated, to: .debounced)
+
+            XCTAssertTrue(store.saved.isEmpty)
+            XCTAssertTrue(keychain.saves.isEmpty)
+            model.flushPendingWrites()
+
+            var expected = updated
+            expected.schemaVersion = AppPreferences.currentSchemaVersion
+            XCTAssertEqual(store.saved, [expected])
+            XCTAssertTrue(keychain.backend == fixture.backend)
+            if readFails {
+                XCTAssertTrue(keychain.saves.isEmpty)
+                XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+            } else {
+                XCTAssertEqual(keychain.saves.count, 1)
+                XCTAssertTrue(keychain.saves.last == fixture.backend)
+                XCTAssertEqual(model.persistenceError, .keychainSaveFailed)
+            }
+        }
+    }
+
+    @MainActor
+    func testFailedSecretReadPreventsFlushFromReplacingBackend() {
+        let fixture = SecretReadFailureFixture()
+        let store = PreferencesStoreSpy()
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: store, keychain: keychain, initialPreferences: fixture.preferences)
+
+        model.flushPendingWrites()
+
+        XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+        XCTAssertEqual(store.saved.count, 1)
+        XCTAssertTrue(keychain.saves.isEmpty)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+    }
+
+    @MainActor
+    func testPendingSecretEditSurvivesFailedReadAndMergesOnRetry() {
+        let fixture = SecretReadFailureFixture()
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: fixture.preferences)
+
+        model.setAPIKey(fixture.c, for: .remote(fixture.aID), to: .debounced)
+        model.flushPendingWrites()
+
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.aID)) == fixture.c)
+        XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+        XCTAssertTrue(keychain.saves.isEmpty)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+
+        keychain.readFails = false
+        model.flushPendingWrites()
+
+        let expected = [fixture.aID: fixture.c, fixture.bID: fixture.b]
+        XCTAssertEqual(keychain.saves.count, 1)
+        XCTAssertTrue(keychain.saves.last == expected)
+        XCTAssertTrue(keychain.backend == expected)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.bID)) == fixture.b)
+        XCTAssertNil(model.persistenceError)
+    }
+
+    @MainActor
+    func testPendingEmptySecretWinsRetryAndReadsCatalogueAndMigrationSources() {
+        let fixture = SecretReadFailureFixture()
+        let migrationSourceID = UUID()
+        var preferences = fixture.preferences
+        preferences.secretMigrationCopies = [fixture.bID: migrationSourceID]
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences)
+
+        model.setAPIKey("", for: .remote(fixture.aID), to: .debounced)
+        keychain.readFails = false
+        model.saveSecretsImmediately()
+
+        let expected = [fixture.aID: "", fixture.bID: fixture.b]
+        XCTAssertEqual(keychain.saves.count, 1)
+        XCTAssertTrue(keychain.saves.last == expected)
+        XCTAssertTrue(keychain.backend == expected)
+        XCTAssertTrue(model.apiKey(for: .remote(fixture.aID)).isEmpty)
+        XCTAssertNil(model.persistenceError)
+        XCTAssertEqual(keychain.reads.count, 2)
+        XCTAssertEqual(Set(keychain.successfulReads.last ?? []), Set([fixture.aID, fixture.bID, fixture.cID, migrationSourceID]))
+    }
+
+    @MainActor
+    func testImmediatePreferenceWritesRemainIndependentOfFailedSecretRead() {
+        let fixture = SecretReadFailureFixture()
+        let store = PreferencesStoreSpy()
+        let keychain = ReadFailingSecretStore(backend: fixture.backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: store, keychain: keychain, initialPreferences: fixture.preferences)
+        var updated = fixture.preferences
+        updated.schemaVersion = AppPreferences.currentSchemaVersion - 1
+        updated.playFeedbackSounds.toggle()
+
+        model.update(updated, to: .immediate)
+        model.savePreferencesImmediately()
+
+        var expected = updated
+        expected.schemaVersion = AppPreferences.currentSchemaVersion
+        XCTAssertEqual(store.saved, [expected, expected])
+        XCTAssertTrue(keychain.saves.isEmpty)
+        XCTAssertTrue(keychain.backend == fixture.backend)
+        XCTAssertEqual(model.persistenceError, .keychainReadFailed)
+    }
+
+    @MainActor
+    func testProviderSecretRemovalRequiresSuccessfulReadAndConfirmedSave() {
+        let fixture = SecretReadFailureFixture()
+        let unreadKeychain = ReadFailingSecretStore(backend: fixture.backend)
+        unreadKeychain.readFails = true
+        let unreadModel = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: unreadKeychain, initialPreferences: fixture.preferences)
+
+        XCTAssertFalse(unreadModel.removeProviderSecret(fixture.aID))
+        XCTAssertTrue(unreadKeychain.saves.isEmpty)
+        XCTAssertTrue(unreadKeychain.backend == fixture.backend)
+        XCTAssertEqual(unreadModel.preferences.providerCatalog, fixture.preferences.providerCatalog)
+        XCTAssertEqual(unreadModel.persistenceError, .keychainReadFailed)
+
+        let loadedKeychain = ReadFailingSecretStore(backend: fixture.backend)
+        let loadedModel = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: loadedKeychain, initialPreferences: fixture.preferences)
+        loadedKeychain.saveFails = true
+
+        XCTAssertFalse(loadedModel.removeProviderSecret(fixture.aID))
+        XCTAssertTrue(loadedModel.providerSecrets == fixture.backend)
+        XCTAssertTrue(loadedKeychain.backend == fixture.backend)
+        XCTAssertEqual(loadedModel.preferences.providerCatalog, fixture.preferences.providerCatalog)
+        XCTAssertEqual(loadedModel.persistenceError, .keychainSaveFailed)
+    }
+
+    @MainActor
+    func testSecretRetryAppliesLegacyUUIDMigrationCopies() throws {
+        struct LegacyPreferences: Encodable {
+            let schemaVersion = 8
+            let stt: ProviderConfiguration
+            let cleanupProvider: ProviderConfiguration
+        }
+        let fixture = SecretReadFailureFixture()
+        var stt = ProviderConfiguration.openAITranscription
+        stt.id = fixture.aID
+        var cleanup = ProviderConfiguration.openAIResponses
+        cleanup.id = fixture.aID
+        let data = try JSONEncoder().encode(LegacyPreferences(stt: stt, cleanupProvider: cleanup))
+        let preferences = try JSONDecoder().decode(AppPreferences.self, from: data)
+        let bID = try XCTUnwrap(preferences.selectedTTTProviderID?.remoteID)
+        XCTAssertNotEqual(bID, fixture.aID)
+        XCTAssertEqual(preferences.secretMigrationCopies, [bID: fixture.aID])
+        let backend = [fixture.aID: fixture.a]
+        let keychain = ReadFailingSecretStore(backend: backend)
+        keychain.readFails = true
+        let model = PreferencesStore(preferencesStore: PreferencesStoreSpy(), keychain: keychain, initialPreferences: preferences)
+
+        keychain.readFails = false
+        model.saveSecretsImmediately()
+
+        let expected = [fixture.aID: fixture.a, bID: fixture.a]
+        XCTAssertEqual(keychain.saves.count, 1)
+        XCTAssertTrue(keychain.saves.last == expected)
+        XCTAssertTrue(keychain.backend == expected)
+        XCTAssertTrue(model.apiKey(for: .remote(bID)) == fixture.a)
+        XCTAssertNil(model.persistenceError)
+    }
+
+    @MainActor
     func testPreferencesAndSecretsHaveIndependentPersistence() {
         let store = PreferencesStoreSpy()
         let keychain = SecretStoreSpy()
@@ -106,4 +406,53 @@ private func configuredPreferences() -> AppPreferences {
     let configuration = ProviderConfiguration.openAITranscription
     let profile = RemoteProviderProfile(id: configuration.id, kind: .openAICompatible, name: configuration.name, baseURL: configuration.baseURL, authentication: configuration.authentication, customHeaderName: configuration.customHeaderName, timeout: configuration.timeout, stt: STTCapability(path: configuration.path, model: configuration.model))
     return AppPreferences(providerCatalog: [.remote(profile)], selectedSTTProviderID: .remote(profile.id))
+}
+
+private struct SecretReadFailureFixture {
+    let aID = UUID()
+    let bID = UUID()
+    let cID = UUID()
+    let a = "synthetic-a"
+    let b = "synthetic-b"
+    let c = "synthetic-c"
+
+    var backend: [UUID: String] { [aID: a, bID: b] }
+
+    var preferences: AppPreferences {
+        let configuration = ProviderConfiguration.openAITranscription
+        let profiles = [aID, bID, cID].map { id in
+            ProviderCatalogEntry.remote(RemoteProviderProfile(id: id, kind: .openAICompatible, name: configuration.name, baseURL: configuration.baseURL, authentication: configuration.authentication, customHeaderName: configuration.customHeaderName, timeout: configuration.timeout, stt: STTCapability(path: configuration.path, model: configuration.model)))
+        }
+        return AppPreferences(providerCatalog: profiles, selectedSTTProviderID: .remote(aID))
+    }
+}
+
+private final class ReadFailingSecretStore: SecretStoring {
+    private enum Failure: Error { case read, save }
+
+    var readFails = false
+    var saveFails = false
+    private(set) var backend: [UUID: String]
+    private(set) var reads: [[UUID]] = []
+    private(set) var successfulReads: [[UUID]] = []
+    private(set) var saves: [[UUID: String]] = []
+    private(set) var successfulReadsAtSave: [Int] = []
+
+    init(backend: [UUID: String]) {
+        self.backend = backend
+    }
+
+    func read(profileIDs: [UUID]) throws -> [UUID: String] {
+        reads.append(profileIDs)
+        if readFails { throw Failure.read }
+        successfulReads.append(profileIDs)
+        return backend.filter { profileIDs.contains($0.key) }
+    }
+
+    func save(_ secrets: [UUID: String]) throws {
+        successfulReadsAtSave.append(successfulReads.count)
+        saves.append(secrets)
+        if saveFails { throw Failure.save }
+        backend = secrets
+    }
 }

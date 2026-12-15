@@ -1,0 +1,62 @@
+program: entrevoix-audit-remediation
+main_branch: main
+planning:
+  phase: 8
+  frozen: true
+wave: 3
+checkpoints:
+  H01: approved
+  H02: approved
+  H03: approved
+milestones:
+  M01:
+    status: merged
+    attempts: 2
+    max_attempts: 3
+    branch: ms/M01
+    started: 2026-10-13T22:24:18Z
+  M02:
+    status: merged
+    attempts: 1
+    max_attempts: 3
+    branch: ms/M02
+    started: 2026-10-14T07:28:10Z
+  M03:
+    status: merged
+    attempts: 1
+    max_attempts: 3
+    branch: ms/M03
+    started: 2026-10-14T08:15:24Z
+  M04:
+    status: merged
+    attempts: 1
+    max_attempts: 3
+    branch: ms/M04
+    started: 2026-10-14T09:24:39Z
+  M05:
+    status: merged
+    attempts: 1
+    max_attempts: 3
+    branch: ms/M05
+    started: 2026-10-14T10:15:44Z
+  M06:
+    status: merged
+    attempts: 3
+    max_attempts: 3
+    branch: ms/M06
+    started: 2026-10-14T17:29:07Z
+    reason: 'D009 verification-only recovery: reconcile logged L1 tracking and reverify completed attempt 3; no redispatch or attempt increment'
+  M07:
+    status: merged
+    attempts: 1
+    max_attempts: 3
+    branch: ms/M07
+    started: 2026-10-14T17:52:43Z
+  M08:
+    status: pending
+    attempts: 0
+    max_attempts: 3
+  M09:
+    status: pending
+    attempts: 0
+    max_attempts: 3

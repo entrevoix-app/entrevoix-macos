@@ -4,69 +4,112 @@ import EntrevoixCore
 import Foundation
 
 @MainActor
-protocol DictationDictionaryCloudStoring {
-    func bootstrap(localTerms: [String], seedLocalTerms: Bool) async throws -> [String]
-    func fetchTerms() async throws -> [String]?
-    func saveTerms(_ terms: [String], replacing previousTerms: [String]?) async throws
-    func ensureSubscription(id: String) async throws
-}
-
-@MainActor
 final class DictationDictionaryCloudSync {
     nonisolated static let subscriptionID = "dictation-dictionary-v1-macos"
     var onRemoteTerms: (([String]) -> Void)?
 
     private let store: any DictationDictionaryCloudStoring
-    private var lastTerms: [String]?
-    private var syncTask: Task<Void, Never>?
-    private var publishTask: Task<Void, Never>?
+    let journal: CloudSyncJournal
+    let logger: any LogWriting
+    private var worker: Task<Void, Never>?
+    private var queued = false
+    private var needsBootstrap = false
+    private var needsSubscription = false
 
-    init(store: any DictationDictionaryCloudStoring = CloudKitDictationDictionaryStore()) {
+    convenience init(store: any DictationDictionaryCloudStoring = CloudKitDictationDictionaryStore()) {
+        let logger = CloudSyncNullLogger()
+        self.init(store: store, journal: CloudSyncJournal(logger: logger), logger: logger)
+    }
+
+    init(store: any DictationDictionaryCloudStoring = CloudKitDictationDictionaryStore(),
+         journal: CloudSyncJournal, logger: any LogWriting) {
         self.store = store
+        self.journal = journal
+        self.logger = logger
     }
 
     deinit {
-        syncTask?.cancel()
-        publishTask?.cancel()
+        worker?.cancel()
     }
 
     func start(with localTerms: [String], seedLocalTerms: Bool) {
-        syncTask?.cancel()
-        let terms = AppPreferences.normalizedDictationDictionary(localTerms)
-        syncTask = Task { @MainActor [weak self, store] in
-            do {
-                try await store.ensureSubscription(id: Self.subscriptionID)
-                let remoteTerms = try await store.bootstrap(localTerms: terms, seedLocalTerms: seedLocalTerms)
-                guard !Task.isCancelled else { return }
-                self?.lastTerms = remoteTerms
-                self?.onRemoteTerms?(remoteTerms)
-            } catch { }
+        guard journal.prepareDictionary() else { return }
+        if journal.dictionary?.confirmed == nil, seedLocalTerms {
+            guard journal.recordDictionary(previous: journal.dictionary!.desired, desired: localTerms) else { return }
         }
+        needsBootstrap = true
+        needsSubscription = true
+        enqueue()
     }
 
     func publish(_ terms: [String]) {
-        publishTask?.cancel()
-        let normalizedTerms = AppPreferences.normalizedDictationDictionary(terms)
-        let previousTerms = lastTerms
-        publishTask = Task { @MainActor [weak self, store] in
-            do {
-                let replacement = if let previousTerms { previousTerms } else { try await store.fetchTerms() }
-                try await store.saveTerms(normalizedTerms, replacing: replacement)
-                guard !Task.isCancelled else { return }
-                self?.lastTerms = normalizedTerms
-            } catch { }
-        }
+        guard journal.prepareDictionary(),
+              journal.recordDictionary(previous: journal.dictionary!.desired, desired: terms) else { return }
+        enqueue()
     }
 
     func refresh() {
-        syncTask?.cancel()
-        syncTask = Task { @MainActor [weak self, store] in
-            do {
-                guard let terms = try await store.fetchTerms(), !Task.isCancelled else { return }
-                self?.lastTerms = terms
-                self?.onRemoteTerms?(terms)
-            } catch { }
+        guard journal.prepareDictionary() else { return }
+        enqueue()
+    }
+
+    private func enqueue() {
+        queued = true
+        guard worker == nil else { return }
+        worker = Task { @MainActor [weak self] in
+            await self?.run()
         }
+    }
+
+    private func run() async {
+        defer { worker = nil }
+        while queued, journal.isAvailable, !Task.isCancelled {
+            queued = false
+            if needsSubscription {
+                needsSubscription = false
+                do { try await store.ensureSubscription(id: Self.subscriptionID) }
+                catch { logger.log("Cloud sync subscription failed.") }
+            }
+            do {
+                var bootstrapped: [String]?
+                if needsBootstrap {
+                    needsBootstrap = false
+                    bootstrapped = try await store.bootstrap(localTerms: [], seedLocalTerms: false)
+                }
+                guard journal.isAvailable, !Task.isCancelled else { return }
+                let remote: [String]?
+                if let bootstrapped, let state = journal.dictionary, !hasPending(state) {
+                    remote = bootstrapped
+                } else {
+                    remote = try await store.fetchTerms()
+                }
+                guard journal.isAvailable, !Task.isCancelled, let state = journal.dictionary else { return }
+                var merged = AppPreferences.normalizedDictationDictionary(remote ?? [])
+                    .filter { !state.pendingDeletes.contains($0) && !state.pendingUpserts.contains($0) }
+                merged += state.pendingUpserts
+                if let order = state.order {
+                    merged = merged.filter { !order.contains($0) } + order.filter { merged.contains($0) }
+                }
+                let pending = hasPending(state)
+                if pending {
+                    guard journal.updateDictionaryDesired(merged, revision: state.revision) else { return }
+                } else {
+                    guard journal.acknowledgeDictionary(merged, revision: state.revision) else { return }
+                }
+                onRemoteTerms?(merged)
+                if pending {
+                    try await store.saveTerms(merged, replacing: remote)
+                    guard journal.isAvailable, !Task.isCancelled else { return }
+                    journal.acknowledgeDictionary(merged, revision: state.revision)
+                }
+            } catch {
+                logger.log("Cloud sync failed; pending changes retained.")
+            }
+        }
+    }
+
+    private func hasPending(_ state: CloudSyncJournal.DictionaryState) -> Bool {
+        !state.pendingUpserts.isEmpty || !state.pendingDeletes.isEmpty || state.order != nil
     }
 }
 
@@ -79,10 +122,18 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
     private static let orderKey = "order"
     private static let tombstoneKey = "tombstone"
 
-    private let database: CKDatabase
+    private let database: CKDatabase?
+    private let access: CloudKitRecordAccess
 
-    init() { database = CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase }
-    init(database: CKDatabase) { self.database = database }
+    convenience init() { self.init(database: CKContainer(identifier: Self.containerIdentifier).privateCloudDatabase) }
+    init(database: CKDatabase) {
+        self.database = database
+        access = CloudKitRecordAccess(database: database)
+    }
+    init(access: CloudKitRecordAccess) {
+        database = nil
+        self.access = access
+    }
 
     func bootstrap(localTerms: [String], seedLocalTerms: Bool) async throws -> [String] {
         if let terms = try await fetchTerms() { return terms }
@@ -92,15 +143,24 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
     }
 
     func fetchTerms() async throws -> [String]? {
-        let (results, _) = try await database.records(matching: CKQuery(recordType: Self.recordType, predicate: NSPredicate(value: true)))
+        try Task.checkCancellation()
+        var page = try await access.query(CKQuery(recordType: Self.recordType, predicate: NSPredicate(value: true)))
+        try Task.checkCancellation()
         var marker = false
         var terms = [(Int, String)]()
-        for (_, result) in results {
-            let record = try result.get()
-            if record.recordID.recordName == Self.markerRecordName { marker = true; continue }
-            guard (record[Self.tombstoneKey] as? NSNumber)?.boolValue != true,
-                  let payload = record[Self.payloadKey] as? Data else { continue }
-            terms.append((record[Self.orderKey] as? Int ?? .max, try JSONDecoder().decode(String.self, from: payload)))
+        while true {
+            for (_, result) in page.results {
+                let record = try result.get()
+                if record.recordID.recordName == Self.markerRecordName { marker = true; continue }
+                if (record[Self.tombstoneKey] as? NSNumber)?.boolValue == true { continue }
+                guard let payload = record[Self.payloadKey] as? Data,
+                      let term = try? JSONDecoder().decode(String.self, from: payload) else { throw CloudKitRecordAccessError.invalidRecord }
+                terms.append((record[Self.orderKey] as? Int ?? .max, term))
+            }
+            guard let next = page.next else { break }
+            try Task.checkCancellation()
+            page = try await next()
+            try Task.checkCancellation()
         }
         guard marker else { return nil }
         return AppPreferences.normalizedDictationDictionary(
@@ -119,10 +179,11 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
         for term in Set(previousTerms).subtracting(normalizedTerms) {
             records.append(tombstoneRecord(term))
         }
-        _ = try await database.modifyRecords(saving: records, deleting: [], savePolicy: .allKeys, atomically: false)
+        try await access.save(records)
     }
 
     func ensureSubscription(id: String) async throws {
+        guard let database else { throw CKError(.internalError) }
         do {
             _ = try await database.subscription(for: CKSubscription.ID(id))
             return

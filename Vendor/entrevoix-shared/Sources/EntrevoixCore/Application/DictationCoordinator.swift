@@ -15,7 +15,6 @@ public final class DictationCoordinator {
     private let dependencies: DictationDependencies
     private var activeSessionID: UUID?
     private var sessionLease: SessionLease?
-    private var didEmitSessionEnded = true
     private var permissionTask: Task<Void, Never>?
     private var transcriptionTask: Task<Void, Never>?
     private var recordingWatchdog: Task<Void, Never>?
@@ -70,14 +69,15 @@ public final class DictationCoordinator {
             guard let lease = sessionArbiter.acquire(.dictation) else { return }
             sessionLease = lease
         }
-        didEmitSessionEnded = false
         let sessionID = UUID()
+        let lease = sessionLease
         activeSessionID = sessionID
         frozenRequest = request
         frozenAudioInput = audioInput
         frozenTrimLeadingAndTrailingSilence = trimLeadingAndTrailingSilence
         frozenReduceLongInternalPauses = reduceLongInternalPauses
         state = .requestingPermission
+        guard activeSessionID == sessionID else { return }
         permissionTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -86,33 +86,32 @@ public final class DictationCoordinator {
                 return
             } catch {
                 guard self.activeSessionID == sessionID else { return }
-                self.activeSessionID = nil
-                self.endSession()
                 self.dependencies.logger.log("Error: \(safeLogMessage(for: error))")
-                self.state = .error(.transcriptionFailed(message: userFacingMessage(for: error)))
+                self.finishSession(sessionID, lease: lease, state: .error(.transcriptionFailed(message: userFacingMessage(for: error))))
                 return
             }
             guard self.activeSessionID == sessionID, self.state == .requestingPermission else { return }
             guard await self.dependencies.microphonePermission.requestMicrophonePermission() else {
                 guard self.activeSessionID == sessionID else { return }
-                self.activeSessionID = nil
-                self.endSession()
                 let message = "Microphone access was denied. Allow Entrevoix in System Settings."
                 self.dependencies.logger.log("Error: \(message)")
-                self.state = .error(.microphonePermissionDenied)
+                self.finishSession(sessionID, lease: lease, state: .error(.microphonePermissionDenied))
                 return
             }
             guard self.activeSessionID == sessionID, self.state == .requestingPermission else { return }
             do {
-                let startResult = try self.dependencies.audioRecorder.start(input: self.frozenAudioInput)
+                let startResult = try self.dependencies.audioRecorder.start(input: audioInput)
                 if startResult == .fellBackToSystemDefault {
                     self.dependencies.logger.log("Selected microphone unavailable; using the macOS default input.")
                 }
                 self.dependencies.logger.log("Recording started")
                 self.onRecordingStarted?()
+                guard self.activeSessionID == sessionID else { return }
                 self.onEvent?(.recordingStarted)
+                guard self.activeSessionID == sessionID else { return }
                 self.recordingStartedAt = self.now()
                 self.state = .recording
+                guard self.activeSessionID == sessionID else { return }
                 self.recordingWatchdog?.cancel()
                 let sleep = self.sleep
                 self.recordingWatchdog = Task { [weak self] in
@@ -123,14 +122,13 @@ public final class DictationCoordinator {
                     }
                     guard let self, self.activeSessionID == sessionID, self.state == .recording else { return }
                     self.onRecordingTimeout?()
+                    guard self.activeSessionID == sessionID else { return }
                     self.onEvent?(.recordingTimedOut)
                 }
             } catch {
                 guard self.activeSessionID == sessionID else { return }
-                self.activeSessionID = nil
-                self.endSession()
                 self.dependencies.logger.log("Error: \(safeLogMessage(for: error))")
-                self.state = .error(.recordingFailed(message: userFacingMessage(for: error)))
+                self.finishSession(sessionID, lease: lease, state: .error(.recordingFailed(message: userFacingMessage(for: error))))
             }
         }
     }
@@ -140,8 +138,24 @@ public final class DictationCoordinator {
         state = .idle
     }
 
+    public func stopRecording() {
+        stopRecording(suppliedRequest: nil)
+    }
+
     public func stopRecording(request: DictationRequest) {
-        guard state == .recording else { return }
+        stopRecording(suppliedRequest: request)
+    }
+
+    private func stopRecording(suppliedRequest: DictationRequest?) {
+        guard state == .recording, let sessionID = activeSessionID else { return }
+        let lease = sessionLease
+        guard let frozenRequest = self.frozenRequest ?? suppliedRequest else {
+            dependencies.audioRecorder.cancel()
+            finishSession(sessionID, lease: lease, state: .error(.sessionUnavailable))
+            return
+        }
+        let trimLeadingAndTrailingSilence = frozenTrimLeadingAndTrailingSilence
+        let reduceLongInternalPauses = frozenReduceLongInternalPauses
         recordingWatchdog?.cancel()
         recordingWatchdog = nil
         let duration = recordingStartedAt.map { now().timeIntervalSince($0) } ?? 0
@@ -150,64 +164,71 @@ public final class DictationCoordinator {
             dependencies.audioRecorder.cancel()
             dependencies.logger.log("Record ended")
             dependencies.logger.log("Recording discarded: less than 250 ms")
-            activeSessionID = nil
-            state = .idle
-            endSession()
+            finishSession(sessionID, lease: lease, state: .idle)
             return
         }
-        lastAudioURL = dependencies.audioRecorder.stop()
+        let stoppedURL = dependencies.audioRecorder.stop()
+        lastAudioURL = stoppedURL
+        guard activeSessionID == sessionID else {
+            if let stoppedURL { dependencies.audioRecorder.deleteCapture(at: stoppedURL) }
+            return
+        }
         dependencies.logger.log("Record ended")
         onRecordingStopped?()
+        guard activeSessionID == sessionID else {
+            if let stoppedURL { dependencies.audioRecorder.deleteCapture(at: stoppedURL) }
+            return
+        }
         onEvent?(.recordingStopped)
-        guard let audioURL = lastAudioURL else {
+        guard activeSessionID == sessionID else {
+            if let stoppedURL { dependencies.audioRecorder.deleteCapture(at: stoppedURL) }
+            return
+        }
+        guard let audioURL = stoppedURL else {
             let message = "No audio file was produced."
             dependencies.logger.log("Error: \(message)")
-            state = .error(.audioUnavailable)
-            endSession()
+            finishSession(sessionID, lease: lease, state: .error(.audioUnavailable))
             return
         }
-        guard let sessionID = activeSessionID else {
-            let message = "Recording session not found."
-            dependencies.logger.log("Error: \(message)")
-            state = .error(.sessionUnavailable)
-            endSession()
-            return
-        }
-        let frozenRequest = self.frozenRequest ?? request
         state = .transcribing
+        guard activeSessionID == sessionID else {
+            dependencies.audioRecorder.deleteCapture(at: audioURL)
+            return
+        }
         transcriptionTask?.cancel()
         transcriptionTask = Task { [weak self] in
             guard let self else { return }
             var captureURL = audioURL
             defer {
-                self.dependencies.audioRecorder.deleteCapture(at: captureURL)
-                if self.activeSessionID == sessionID {
-                    self.activeSessionID = nil
-                    self.lastAudioURL = nil
+                self.dependencies.audioRecorder.deleteCapture(at: audioURL)
+                if captureURL != audioURL {
+                    self.dependencies.audioRecorder.deleteCapture(at: captureURL)
                 }
-                self.endSession()
+                self.finishSession(sessionID, lease: lease)
             }
             do {
-                if self.frozenTrimLeadingAndTrailingSilence || self.frozenReduceLongInternalPauses {
+                guard self.activeSessionID == sessionID else { return }
+                if trimLeadingAndTrailingSilence || reduceLongInternalPauses {
                     switch await self.dependencies.audioCaptureTrimmer.processCapture(
                         in: captureURL,
                         language: frozenRequest.transcription.language,
-                        removeEdgeSilence: self.frozenTrimLeadingAndTrailingSilence,
-                        reduceInternalPauses: self.frozenReduceLongInternalPauses
+                        removeEdgeSilence: trimLeadingAndTrailingSilence,
+                        reduceInternalPauses: reduceLongInternalPauses
                     ) {
                     case .unchanged:
                         break
                     case .trimmed(let trimmedURL):
                         captureURL = trimmedURL
+                        guard self.activeSessionID == sessionID else { return }
                         self.lastAudioURL = trimmedURL
+                        guard self.activeSessionID == sessionID else { return }
                     case .noSpeechDetected:
                         guard self.activeSessionID == sessionID else { return }
-                        self.activeSessionID = nil
-                        self.lastAudioURL = nil
-                        self.state = .error(.noSpeechDetected)
+                        self.finishSession(sessionID, lease: lease, state: .error(.noSpeechDetected))
                         return
                     }
                 }
+                guard self.activeSessionID == sessionID else { return }
                 try Task.checkCancellation()
                 let sizeInBytes = self.dependencies.audioRecorder.captureSize(at: captureURL)
                 let sizeInKilobytes = Double(sizeInBytes) / 1024
@@ -236,20 +257,24 @@ public final class DictationCoordinator {
                         self.dependencies.logger.log("Improving text locally with Apple Intelligence")
                     }
                     self.onTextCleanupStarted?()
+                    guard self.activeSessionID == sessionID else { return }
                     switch cleanup.kind {
                     case .prompt:
                         guard let step = cleanup.steps.first else { return }
                         self.onEvent?(.cleanupStarted)
+                        guard self.activeSessionID == sessionID else { return }
                         do {
                             let enhancedText = try await self.dependencies.cleaner.clean(
                                 text: text,
                                 request: cleanup.request(for: step)
                             )
+                            guard self.activeSessionID == sessionID else { return }
                             self.dependencies.logger.log("Received \(enhancedText.count) chars enhanced transcription")
                             finalText = enhancedText
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
+                            guard self.activeSessionID == sessionID else { return }
                             self.dependencies.logger.log("Error: \(safeLogMessage(for: error))")
                             if let unavailable = error as? ProviderUnavailableError, case .apple = cleanup.target {
                                 cleanupUnavailable = unavailable
@@ -260,10 +285,7 @@ public final class DictationCoordinator {
                                 case .stop:
                                     guard self.activeSessionID == sessionID else { return }
                                     self.lastTranscript = text
-                                    self.activeSessionID = nil
-                                    self.lastAudioURL = nil
-                                    self.state = .error(.cleanupFailed(message: userFacingMessage(for: error)))
-                                    self.onProcessingFinished?()
+                                    self.finishSession(sessionID, lease: lease, state: .error(.cleanupFailed(message: userFacingMessage(for: error))), processingFinished: true)
                                     return
                                 }
                             }
@@ -275,6 +297,7 @@ public final class DictationCoordinator {
                             guard self.activeSessionID == sessionID else { return }
                             let stepNumber = offset + 1
                             self.onEvent?(.cleanupStepStarted(current: stepNumber, total: cleanup.steps.count))
+                            guard self.activeSessionID == sessionID else { return }
                             let stepStartedAt = self.now()
                             self.dependencies.logger.log(
                                 "Workflow \(workflowName) step \(stepNumber)/\(cleanup.steps.count) started (prompt \(step.promptID.uuidString): \(step.promptName))"
@@ -309,19 +332,17 @@ public final class DictationCoordinator {
                                     cleanupUnavailable = unavailable
                                 }
                                 self.lastTranscript = finalText
+                                guard self.activeSessionID == sessionID else { return }
                                 self.logDelivery(of: finalText, mode: frozenRequest.outputMode)
+                                guard self.activeSessionID == sessionID else { return }
                                 if let cleanupUnavailable {
                                     self.onEvent?(.providerUnavailable(capability: cleanupUnavailable.capability, reason: cleanupUnavailable.reason))
                                 }
-                                self.activeSessionID = nil
-                                self.lastAudioURL = nil
-                                self.state = .error(.cleanupWorkflowFailed(
+                                self.finishSession(sessionID, lease: lease, state: .error(.cleanupWorkflowFailed(
                                     step: stepNumber,
                                     promptName: step.promptName,
                                     message: userFacingMessage(for: error)
-                                ))
-                                self.onProcessingFinished?()
-                                self.endSession()
+                                )), processingFinished: true)
                                 return
                             }
                         }
@@ -336,36 +357,27 @@ public final class DictationCoordinator {
                 }
                 guard self.activeSessionID == sessionID else { return }
                 self.lastTranscript = finalText
+                guard self.activeSessionID == sessionID else { return }
                 self.logDelivery(of: finalText, mode: frozenRequest.outputMode)
+                guard self.activeSessionID == sessionID else { return }
                 if let cleanupUnavailable {
                     self.onEvent?(.providerUnavailable(capability: cleanupUnavailable.capability, reason: cleanupUnavailable.reason))
                 }
-                self.activeSessionID = nil
-                self.lastAudioURL = nil
-                self.state = .idle
-                self.onProcessingFinished?()
-                self.endSession()
+                self.finishSession(sessionID, lease: lease, state: .idle, processingFinished: true)
             } catch is CancellationError {
                 guard self.activeSessionID == sessionID else { return }
-                self.activeSessionID = nil
-                self.lastAudioURL = nil
-                self.state = .idle
-                self.onProcessingFinished?()
-                self.endSession()
+                self.finishSession(sessionID, lease: lease, state: .idle, processingFinished: true)
             } catch {
                 guard self.activeSessionID == sessionID else { return }
                 self.dependencies.logger.log("Error: \(safeLogMessage(for: error))")
-                self.activeSessionID = nil
-                self.lastAudioURL = nil
-                self.state = .error(.transcriptionFailed(message: userFacingMessage(for: error)))
-                self.onProcessingFinished?()
-                self.endSession()
+                self.finishSession(sessionID, lease: lease, state: .error(.transcriptionFailed(message: userFacingMessage(for: error))), processingFinished: true)
             }
         }
     }
 
     public func cancelRecording() {
-        activeSessionID = nil
+        guard let sessionID = activeSessionID else { return }
+        let lease = sessionLease
         permissionTask?.cancel()
         permissionTask = nil
         recordingWatchdog?.cancel()
@@ -374,22 +386,12 @@ public final class DictationCoordinator {
         transcriptionTask = nil
         recordingStartedAt = nil
         dependencies.audioRecorder.cancel()
-        frozenRequest = nil
-        frozenAudioInput = .systemDefault
-        lastAudioURL = nil
-        state = .idle
-        endSession()
+        finishSession(sessionID, lease: lease, state: .idle)
     }
 
     public func deleteLastCapture() {
         dependencies.audioRecorder.deleteLastCapture()
         lastAudioURL = nil
-    }
-
-    private func releaseSessionLease() {
-        guard let sessionLease else { return }
-        dependencies.sessionArbiter?.release(sessionLease)
-        self.sessionLease = nil
     }
 
     private func logWorkflowStep(
@@ -426,10 +428,33 @@ public final class DictationCoordinator {
         }
     }
 
-    private func endSession() {
-        releaseSessionLease()
-        guard !didEmitSessionEnded else { return }
-        didEmitSessionEnded = true
+    private func finishSession(
+        _ sessionID: UUID,
+        lease: SessionLease?,
+        state terminalState: DictationState? = nil,
+        processingFinished: Bool = false
+    ) {
+        guard activeSessionID == sessionID else { return }
+        if lastAudioURL != nil {
+            lastAudioURL = nil
+            guard activeSessionID == sessionID else { return }
+        }
+        if let terminalState {
+            state = terminalState
+            guard activeSessionID == sessionID else { return }
+        }
+        activeSessionID = nil
+        permissionTask = nil
+        transcriptionTask = nil
+        recordingWatchdog?.cancel()
+        recordingWatchdog = nil
+        recordingStartedAt = nil
+        frozenRequest = nil
+        frozenAudioInput = .systemDefault
+        if let lease { dependencies.sessionArbiter?.release(lease) }
+        if sessionLease == lease { sessionLease = nil }
         onEvent?(.sessionEnded)
+        guard activeSessionID == nil else { return }
+        if processingFinished { onProcessingFinished?() }
     }
 }

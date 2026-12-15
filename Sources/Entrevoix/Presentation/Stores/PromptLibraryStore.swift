@@ -8,15 +8,18 @@ final class PromptLibraryStore {
     private let preferencesModel: PreferencesStore
     private let exportReader: any CleanupPromptExportReading
     private let libraryDidChange: () -> Void
+    private let commitLibrary: ((AppPreferences) -> Void)?
 
     init(
         preferencesModel: PreferencesStore,
         exportReader: any CleanupPromptExportReading,
-        libraryDidChange: @escaping () -> Void = {}
+        libraryDidChange: @escaping () -> Void = {},
+        commitLibrary: ((AppPreferences) -> Void)? = nil
     ) {
         self.preferencesModel = preferencesModel
         self.exportReader = exportReader
         self.libraryDidChange = libraryDidChange
+        self.commitLibrary = commitLibrary
     }
 
     var activePrompt: CleanupPrompt? {
@@ -26,7 +29,10 @@ final class PromptLibraryStore {
 
     var activeWorkflow: CleanupWorkflow? {
         guard case .workflow(let activeID) = preferences.activeCleanupSelection else { return nil }
-        return preferences.cleanupWorkflows.first { $0.id == activeID && $0.isValid }
+        return preferences.cleanupWorkflows.first {
+            $0.id == activeID && $0.isValid
+                && $0.promptIDs.allSatisfy { id in preferences.cleanupPrompts.contains { $0.id == id } }
+        }
     }
 
     var activeSelection: CleanupTransformationSelection? { preferences.activeCleanupSelection }
@@ -43,14 +49,14 @@ final class PromptLibraryStore {
             let result = CleanupPromptLibrary.importing(export.prompts, into: preferences.cleanupPrompts)
             guard !result.importedPrompts.isEmpty else { return .success(result) }
 
-            preferences.cleanupPrompts.append(contentsOf: result.importedPrompts)
-            if preferences.activeCleanupSelection == nil, let first = result.importedPrompts.first {
-                preferences.activeCleanupSelection = .prompt(first.id)
-                preferences.cleanupPrompt = first.instructions
-                preferences.cleanupPromptMode = .custom
+            var next = preferences
+            next.cleanupPrompts.append(contentsOf: result.importedPrompts)
+            if next.activeCleanupSelection == nil, let first = result.importedPrompts.first {
+                next.activeCleanupSelection = .prompt(first.id)
+                next.cleanupPrompt = first.instructions
+                next.cleanupPromptMode = .custom
             }
-            preferencesModel.savePreferencesImmediately()
-            libraryDidChange()
+            commit(next)
             return .success(result)
         } catch let error {
             return .failure(error)
@@ -58,7 +64,8 @@ final class PromptLibraryStore {
     }
 
     var differsFromDefault: Bool {
-        guard preferences.cleanupPrompts.count == 1,
+        guard preferences.cleanupWorkflows.isEmpty,
+              preferences.cleanupPrompts.count == 1,
               let prompt = preferences.cleanupPrompts.first else { return true }
         return prompt.name != "Standard"
             || prompt.systemImageName != "wand.and.stars"
@@ -77,6 +84,10 @@ final class PromptLibraryStore {
 
     func setActiveSelection(_ selection: CleanupTransformationSelection?) {
         guard selection == nil || preferences.isValidCleanupSelection(selection) else { return }
+        if case .workflow(let id) = selection {
+            guard let workflow = preferences.cleanupWorkflows.first(where: { $0.id == id }),
+                  workflow.promptIDs.allSatisfy({ id in preferences.cleanupPrompts.contains { $0.id == id } }) else { return }
+        }
         guard preferences.activeCleanupSelection != selection else { return }
         preferences.activeCleanupSelection = selection
         if let activePrompt {
@@ -93,31 +104,35 @@ final class PromptLibraryStore {
         case .success(let prompt): value = prompt
         case .failure(let error): return error
         }
-        if let index = preferences.cleanupPrompts.firstIndex(where: { $0.id == prompt.id }) {
-            preferences.cleanupPrompts[index] = value
+        var next = preferences
+        if let index = next.cleanupPrompts.firstIndex(where: { $0.id == prompt.id }) {
+            next.cleanupPrompts[index] = value
         } else {
-            preferences.cleanupPrompts.append(value)
+            next.cleanupPrompts.append(value)
         }
-        if preferences.activeCleanupSelection == nil {
-            preferences.activeCleanupSelection = .prompt(value.id)
+        if next.activeCleanupSelection == nil {
+            next.activeCleanupSelection = .prompt(value.id)
         }
-        if preferences.activeCleanupPromptID == value.id {
-            preferences.cleanupPrompt = value.instructions
-            preferences.cleanupPromptMode = .custom
+        if next.activeCleanupPromptID == value.id {
+            next.cleanupPrompt = value.instructions
+            next.cleanupPromptMode = .custom
         }
-        preferencesModel.savePreferencesImmediately()
-        libraryDidChange()
+        commit(next)
         return nil
     }
 
     func delete(id: UUID) {
         guard let index = preferences.cleanupPrompts.firstIndex(where: { $0.id == id }) else { return }
-        preferences.cleanupPrompts.remove(at: index)
-        removePromptReferences(id: id)
-        preferences.normalizeCleanupSelection()
-        synchronizeLegacyPrompt()
-        preferencesModel.savePreferencesImmediately()
-        libraryDidChange()
+        var next = preferences
+        next.cleanupPrompts.remove(at: index)
+        next.cleanupWorkflows = next.cleanupWorkflows.map { workflow in
+            var value = workflow
+            value.promptIDs.removeAll { $0 == id }
+            return value
+        }
+        next.normalizeCleanupSelection()
+        synchronizeLegacyPrompt(in: &next)
+        commit(next)
     }
 
     @discardableResult
@@ -130,26 +145,26 @@ final class PromptLibraryStore {
         case .success(let workflow): value = workflow
         case .failure(let error): return error
         }
-        if let index = preferences.cleanupWorkflows.firstIndex(where: { $0.id == value.id }) {
-            preferences.cleanupWorkflows[index] = value
+        var next = preferences
+        if let index = next.cleanupWorkflows.firstIndex(where: { $0.id == value.id }) {
+            next.cleanupWorkflows[index] = value
         } else {
-            preferences.cleanupWorkflows.append(value)
+            next.cleanupWorkflows.append(value)
         }
-        if preferences.activeCleanupSelection == nil {
-            preferences.activeCleanupSelection = .workflow(value.id)
+        if next.activeCleanupSelection == nil {
+            next.activeCleanupSelection = .workflow(value.id)
         }
-        preferencesModel.savePreferencesImmediately()
-        libraryDidChange()
+        commit(next)
         return nil
     }
 
     func deleteWorkflow(id: UUID) {
         guard let index = preferences.cleanupWorkflows.firstIndex(where: { $0.id == id }) else { return }
-        preferences.cleanupWorkflows.remove(at: index)
-        preferences.normalizeCleanupSelection()
-        synchronizeLegacyPrompt()
-        preferencesModel.savePreferencesImmediately()
-        libraryDidChange()
+        var next = preferences
+        next.cleanupWorkflows.remove(at: index)
+        next.normalizeCleanupSelection()
+        synchronizeLegacyPrompt(in: &next)
+        commit(next)
     }
 
     func reset() {
@@ -159,17 +174,17 @@ final class PromptLibraryStore {
             systemImageName: "wand.and.stars",
             instructions: EntrevoixLocalization.defaultCleanupPrompt(locale: interfaceLocale)
         )
-        preferences.cleanupPrompts = [prompt]
-        preferences.cleanupWorkflows = preferences.cleanupWorkflows.map { workflow in
+        var next = preferences
+        next.cleanupPrompts = [prompt]
+        next.cleanupWorkflows = next.cleanupWorkflows.map { workflow in
             var value = workflow
             value.promptIDs = []
             return value
         }
-        preferences.activeCleanupSelection = .prompt(prompt.id)
-        preferences.cleanupPrompt = prompt.instructions
-        preferences.cleanupPromptMode = .localizedDefault
-        preferencesModel.savePreferencesImmediately()
-        libraryDidChange()
+        next.activeCleanupSelection = .prompt(prompt.id)
+        next.cleanupPrompt = prompt.instructions
+        next.cleanupPromptMode = .localizedDefault
+        commit(next)
     }
 
     private var preferences: AppPreferences {
@@ -181,17 +196,19 @@ final class PromptLibraryStore {
         EntrevoixLocalization.locale(for: preferences.interfaceLanguage)
     }
 
-    private func removePromptReferences(id: UUID) {
-        preferences.cleanupWorkflows = preferences.cleanupWorkflows.map { workflow in
-            var value = workflow
-            value.promptIDs.removeAll { $0 == id }
-            return value
+    private func commit(_ next: AppPreferences) {
+        if let commitLibrary {
+            commitLibrary(next)
+        } else {
+            preferencesModel.update(next, to: .immediate)
         }
+        libraryDidChange()
     }
 
-    private func synchronizeLegacyPrompt() {
-        guard let activePrompt else { return }
-        preferences.cleanupPrompt = activePrompt.instructions
+    private func synchronizeLegacyPrompt(in preferences: inout AppPreferences) {
+        guard case .prompt(let id) = preferences.activeCleanupSelection,
+              let prompt = preferences.cleanupPrompts.first(where: { $0.id == id }) else { return }
+        preferences.cleanupPrompt = prompt.instructions
         preferences.cleanupPromptMode = .custom
     }
 }

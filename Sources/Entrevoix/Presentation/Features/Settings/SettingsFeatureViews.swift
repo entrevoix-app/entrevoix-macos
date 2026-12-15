@@ -6,6 +6,9 @@ import SwiftUI
 
 struct GeneralSettingsView: View {
     @Bindable var model: AppStore
+    @AppStorage(SingleKeyTrigger.defaultsKey) private var singleKeyTrigger = SingleKeyTrigger.off
+    @AppStorage(SingleKeySide.defaultsKey) private var singleKeySide = SingleKeySide.either
+    @AppStorage(SingleKeyTrigger.holdDelayKey) private var singleKeyHoldDelay = SingleKeyTrigger.defaultHoldDelay
 
     var body: some View {
         let locale = model.interfaceLocale
@@ -124,6 +127,33 @@ struct GeneralSettingsView: View {
             Section(EntrevoixLocalization.text("settings.global_shortcut", defaultValue: "Global Shortcuts", locale: locale)) {
                 KeyboardShortcuts.Recorder(EntrevoixLocalization.text("field.primary_shortcut", defaultValue: "Primary shortcut:", locale: locale), name: .dictation)
                 KeyboardShortcuts.Recorder(EntrevoixLocalization.text("field.secondary_shortcut", defaultValue: "Secondary shortcut (optional):", locale: locale), name: .dictationSecondary)
+                Picker(EntrevoixLocalization.text("field.single_key_shortcut", defaultValue: "Single key:", locale: locale), selection: $singleKeyTrigger) {
+                    ForEach(SingleKeyTrigger.allCases) { trigger in
+                        Text(trigger.title(locale: locale)).tag(trigger)
+                    }
+                }
+                if singleKeyTrigger.hasSides {
+                    Picker(EntrevoixLocalization.text("field.single_key_side", defaultValue: "Side:", locale: locale), selection: $singleKeySide) {
+                        ForEach(SingleKeySide.allCases) { side in
+                            Text(side.title(locale: locale)).tag(side)
+                        }
+                    }
+                }
+                if singleKeyTrigger != .off {
+                    Slider(value: $singleKeyHoldDelay, in: SingleKeyTrigger.holdDelayRange, step: 0.05) {
+                        Text(EntrevoixLocalization.text("field.single_key_hold_delay", defaultValue: "Hold delay:", locale: locale))
+                    }
+                    Text("\(singleKeyHoldDelay.formatted(.number.precision(.fractionLength(2)).locale(locale))) s")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Text(EntrevoixLocalization.text(
+                    "settings.single_key_hint",
+                    defaultValue: "Hold the key alone for the chosen delay; a shorter delay reacts faster but may catch slow shortcuts like ⌘C. Requires Accessibility permission. For Globe, set System Settings › Keyboard › “Press 🌐 key to” to “Do Nothing”.",
+                    locale: locale
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 Picker(EntrevoixLocalization.text("menu.mode", defaultValue: "Mode", locale: locale), selection: Binding(
                     get: { model.mode },
                     set: { model.setMode($0) }
@@ -1325,6 +1355,28 @@ private extension ProviderValidationIssue {
         case .missingModel: EntrevoixLocalization.text("validation.model_required", defaultValue: "A model is required.", locale: locale)
         case .missingHeaderName: EntrevoixLocalization.text("validation.header_required", defaultValue: "An authentication header name is required.", locale: locale)
         case .missingAPIKey: EntrevoixLocalization.text("validation.api_key_required", defaultValue: "An API key is required for this authentication mode.", locale: locale)
+        }
+    }
+}
+
+private extension SingleKeyTrigger {
+    func title(locale: Locale) -> String {
+        switch self {
+        case .off: EntrevoixLocalization.text("single_key.off", defaultValue: "Off", locale: locale)
+        case .control: EntrevoixLocalization.text("single_key.control", defaultValue: "Control (⌃)", locale: locale)
+        case .option: EntrevoixLocalization.text("single_key.option", defaultValue: "Option (⌥)", locale: locale)
+        case .command: EntrevoixLocalization.text("single_key.command", defaultValue: "Command (⌘)", locale: locale)
+        case .globe: EntrevoixLocalization.text("single_key.globe", defaultValue: "Globe (🌐 fn)", locale: locale)
+        }
+    }
+}
+
+private extension SingleKeySide {
+    func title(locale: Locale) -> String {
+        switch self {
+        case .either: EntrevoixLocalization.text("single_key_side.either", defaultValue: "Left or right", locale: locale)
+        case .left: EntrevoixLocalization.text("single_key_side.left", defaultValue: "Left", locale: locale)
+        case .right: EntrevoixLocalization.text("single_key_side.right", defaultValue: "Right", locale: locale)
         }
     }
 }

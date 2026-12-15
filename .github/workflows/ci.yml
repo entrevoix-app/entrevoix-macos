@@ -19,6 +19,11 @@ jobs:
           printf '%s\n' "$xcode_version"
           printf '%s\n' "$swift_version"
           xcrun --find xcstringstool
+          xcrun --sdk macosx --show-sdk-version
+          xcrun llvm-profdata --version
+          xcrun llvm-cov --version
+          python3 --version
+          jq --version
           fingerprint="$(printf '%s\n%s\n' "$xcode_version" "$swift_version" | shasum -a 256 | cut -d ' ' -f 1)"
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
@@ -36,6 +41,9 @@ jobs:
 
       - name: Check architecture boundaries
         run: ./Scripts/check-architecture.sh
+
+      - name: Test coverage fixtures
+        run: python3 Scripts/test-coverage.py
 
       - name: Test
         run: ./Scripts/check-coverage.sh
