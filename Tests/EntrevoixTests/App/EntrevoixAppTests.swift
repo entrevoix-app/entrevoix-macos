@@ -1,6 +1,6 @@
 import XCTest
 @testable import Entrevoix
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 
 final class EntrevoixAppTests: XCTestCase {
     @MainActor

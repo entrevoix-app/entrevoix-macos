@@ -1,4 +1,4 @@
-import EntrevoixCore
+import EntrevoixKit
 import Foundation
 import Observation
 import SwiftUI

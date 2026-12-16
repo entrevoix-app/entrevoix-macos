@@ -1,5 +1,5 @@
 import AppKit
-import EntrevoixCore
+import EntrevoixKit
 import Observation
 import SwiftUI
 

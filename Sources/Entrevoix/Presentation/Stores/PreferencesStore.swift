@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 import Observation
 
 enum PreferencesPersistencePolicy: Sendable {
@@ -37,6 +37,10 @@ final class PreferencesStore {
 
     private let preferencesStore: any PreferencesStoring
     private let keychain: any SecretStoring
+    /// Schema-8 collision repair from the load: new profile id to the legacy id whose key it copies.
+    private let secretMigrationCopies: [UUID: UUID]
+    private let coreSnapshot: PreferencesSnapshot?
+    private let coreSecrets: MemorySecretStore?
     private var secretsLoaded = false
     private var pendingSecretEdits: [UUID: String] = [:]
     private var preferencesSaveTask: Task<Void, Never>?
@@ -45,11 +49,18 @@ final class PreferencesStore {
     init(
         preferencesStore: any PreferencesStoring,
         keychain: any SecretStoring,
-        initialPreferences: AppPreferences
+        initialPreferences: AppPreferences,
+        secretMigrationCopies: [UUID: UUID] = [:],
+        coreSnapshot: PreferencesSnapshot? = nil,
+        coreSecrets: MemorySecretStore? = nil
     ) {
         self.preferencesStore = preferencesStore
         self.keychain = keychain
+        self.secretMigrationCopies = secretMigrationCopies
+        self.coreSnapshot = coreSnapshot
+        self.coreSecrets = coreSecrets
         preferences = initialPreferences
+        coreSnapshot?.update(initialPreferences)
 
         providerSecrets = [:]
         _ = loadSecretsIfNeeded()
@@ -60,6 +71,7 @@ final class PreferencesStore {
         to policy: PreferencesPersistencePolicy = .debounced
     ) {
         preferences = newPreferences
+        coreSnapshot?.update(newPreferences)
         schedulePreferencesSave(policy: policy)
     }
 
@@ -76,6 +88,7 @@ final class PreferencesStore {
         guard let id = identifier?.remoteID else { return }
         pendingSecretEdits[id] = value
         providerSecrets[id] = value
+        publishSecrets()
         scheduleSecretsSave(policy: policy)
     }
 
@@ -88,6 +101,7 @@ final class PreferencesStore {
         do {
             try keychain.save(next)
             providerSecrets = next
+            publishSecrets()
             pendingSecretEdits.removeAll()
             persistenceError = nil
             return true
@@ -162,17 +176,22 @@ final class PreferencesStore {
         preferencesStore.save(value)
     }
 
+    private func publishSecrets() {
+        try? coreSecrets?.save(providerSecrets)
+    }
+
     private func loadSecretsIfNeeded() -> Bool {
         guard !secretsLoaded else { return true }
         let ids = preferences.providerCatalog.compactMap { $0.id.remoteID }
-        let legacyIDs = Array(preferences.secretMigrationCopies.values)
+        let legacyIDs = Array(secretMigrationCopies.values)
         do {
             var loaded = try keychain.read(profileIDs: ids + legacyIDs)
-            for (newID, oldID) in preferences.secretMigrationCopies where loaded[newID] == nil {
+            for (newID, oldID) in secretMigrationCopies where loaded[newID] == nil {
                 loaded[newID] = loaded[oldID]
             }
             loaded.merge(pendingSecretEdits) { _, edit in edit }
             providerSecrets = loaded
+            publishSecrets()
             secretsLoaded = true
             return true
         } catch {

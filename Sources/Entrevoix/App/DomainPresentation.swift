@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 private extension Locale {
     static let english = Locale(identifier: "en")

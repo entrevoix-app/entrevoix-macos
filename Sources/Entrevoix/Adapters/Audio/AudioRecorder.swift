@@ -1,7 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import Dispatch
-import EntrevoixCore
+import EntrevoixKit
 import Foundation
 import Synchronization
 

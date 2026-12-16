@@ -1,6 +1,6 @@
 import CloudKit
 import CryptoKit
-import EntrevoixCore
+import EntrevoixKit
 import Foundation
 
 @MainActor
@@ -171,7 +171,7 @@ final class CloudKitDictationDictionaryStore: DictationDictionaryCloudStoring {
     func saveTerms(_ terms: [String], replacing previousTerms: [String]?) async throws {
         let normalizedTerms = AppPreferences.normalizedDictationDictionary(terms)
         let previousTerms = AppPreferences.normalizedDictationDictionary(previousTerms ?? [])
-        let previousOrders = Dictionary(uniqueKeysWithValues: previousTerms.enumerated().map { ($0.element, $0.offset) })
+        let previousOrders = Dictionary(previousTerms.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         var records = [markerRecord()]
         for (order, term) in normalizedTerms.enumerated() where previousOrders[term] != order || previousTerms.isEmpty {
             records.append(try itemRecord(term, order: order))

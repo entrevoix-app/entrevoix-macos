@@ -20,7 +20,8 @@ for probe in \
     fi
 done
 
-packages=("$repository_root" "$repository_root/Vendor/entrevoix-shared")
+# EntrevoixKit coverage belongs to entrevoix-core CI; this package keeps the 80% application gate.
+packages=("$repository_root")
 bins=()
 coverage_directories=()
 for package in "${packages[@]}"; do
@@ -42,12 +43,11 @@ for coverage in "${coverage_directories[@]}"; do
     rm -rf -- "$coverage"
 done
 swift test --enable-code-coverage -Xswiftc -warnings-as-errors
-swift test --package-path Vendor/entrevoix-shared --enable-code-coverage -Xswiftc -warnings-as-errors
 
 audit="$repository_root/.build/audit-coverage"
 mkdir -p "$audit"
 reports=()
-for index in 0 1; do
+for index in "${!packages[@]}"; do
     executables=()
     profiles=()
     while IFS= read -r -d '' executable; do

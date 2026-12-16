@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 
 enum EntrevoixLocalization {
     static func locale(

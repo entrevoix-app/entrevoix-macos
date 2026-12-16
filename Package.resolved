@@ -1,6 +1,15 @@
 {
-  "originHash" : "f771a12456bff9b54f3c84eaf7ffe3050348ecd9dd5dedc7297a2fdd2927cd21",
+  "originHash" : "9b5ad9265ee74c57c0916d61a481d3ed88e7d7ab1cb6b9f24c397453fdf5ea40",
   "pins" : [
+    {
+      "identity" : "entrevoix-core",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/entrevoix-app/entrevoix-core.git",
+      "state" : {
+        "revision" : "26635ccac62cdadd9cbe4edc8cb4b48095627510",
+        "version" : "0.3.0"
+      }
+    },
     {
       "identity" : "keyboardshortcuts",
       "kind" : "remoteSourceControl",

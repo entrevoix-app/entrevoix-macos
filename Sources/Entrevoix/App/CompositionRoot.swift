@@ -1,7 +1,7 @@
 import Foundation
-import EntrevoixAppleAdapters
-import EntrevoixCore
-import EntrevoixOpenAIAdapters
+import EntrevoixAppleKit
+import class EntrevoixFFI.CodexAccount
+import EntrevoixKit
 
 @MainActor
 enum CompositionRoot {
@@ -15,8 +15,8 @@ enum CompositionRoot {
     }
 
     static func makeLaunchState() -> LaunchState {
-        let updater = SparkleUpdateService()
         LegacyMurmureMigration.run()
+        let updater = SparkleUpdateService()
         let preferencesStore = UserDefaultsPreferencesStore()
         var loadedPreferences: AppPreferences
         let recovered: Bool
@@ -39,33 +39,39 @@ enum CompositionRoot {
             )
         }
 
+        var migrationFailed = false
         let migratedPreferences = PreferencesMigrator.migrate(
             loadedPreferences,
             localizedDefaultPrompt: EntrevoixLocalization.defaultCleanupPrompt(
                 locale: EntrevoixLocalization.locale(for: loadedPreferences.interfaceLanguage)
-            )
+            ),
+            onFailure: { migrationFailed = true }
         )
         if migratedPreferences != loadedPreferences {
             preferencesStore.save(migratedPreferences)
             loadedPreferences = migratedPreferences
         }
 
-        return .ready(
-            makeEnvironment(
-                preferencesStore: preferencesStore,
-                initialPreferences: loadedPreferences,
-                updater: updater,
-                initialPreferencesAreFresh: initialPreferencesAreFresh
-            ),
-            recoveredPreferences: recovered
+        let environment = makeEnvironment(
+            preferencesStore: preferencesStore,
+            initialPreferences: loadedPreferences,
+            updater: updater,
+            initialPreferencesAreFresh: initialPreferencesAreFresh,
+            secretMigrationCopies: preferencesStore.secretMigrationCopies
         )
+        if migrationFailed {
+            // Fixed text only: the preferences hold prompts.
+            environment.appStore.logStore.log("Error: preferences could not be migrated; using them unchanged.")
+        }
+        return .ready(environment, recoveredPreferences: recovered)
     }
 
     static func makeEnvironment(
         preferencesStore: any PreferencesStoring,
         initialPreferences: AppPreferences,
         updater: any ApplicationUpdating = SparkleUpdateService(),
-        initialPreferencesAreFresh: Bool = false
+        initialPreferencesAreFresh: Bool = false,
+        secretMigrationCopies: [UUID: UUID] = [:]
     ) -> AppEnvironment {
         let audioInputDevices = CoreAudioInputDeviceCatalog()
         let logStore = AppLogStore()
@@ -81,47 +87,39 @@ enum CompositionRoot {
             logger: logStore
         )
         let permissions = SystemPermissionProvider()
-        let transport = SafeNetworkSession()
-        let codexCredentials = CodexCredentialVault()
-        let speechResources = AppleSpeechResourceManager()
-        let transcriber = ProviderSpeechRouter(
-            remote: OpenAITranscriptionService(transport: transport),
-            apple: AppleSpeechTranscriptionService(resources: speechResources)
-        )
-        let cleaner = ProviderCleanupRouter(
-            remote: OpenAITextCleanupService(transport: transport),
-            anthropic: AnthropicTextCleanupService(transport: transport),
-            codex: CodexCleanupService(
-                transport: transport,
-                credentialsProvider: codexCredentials
-            ),
-            apple: AppleFoundationCleanupService()
-        )
+        // The only Codex account: settings and dictation cleanup share its credentials cache.
+        let codexAccount = CodexAccount(store: CodexSecretStore(), browser: CodexBrowserAuthorization())
         let textDelivery = TextDelivery()
-        let sessionArbiter = SessionArbiter()
         let audioCaptureTrimmer = AppleSpeechAudioCaptureTrimmer()
         let audioCaptureTrimmingResources = AppleSpeechAudioCaptureTrimmingResourceManager()
+        let preferencesSnapshot = PreferencesSnapshot(initialPreferences)
+        let coreSecrets = MemorySecretStore()
+        let localSpeech = AppleSpeechLocalProvider(
+            service: AppleSpeechTranscriptionService(resources: AppleSpeechResourceManager())
+        )
+        let localCleanup = AppleFoundationLocalProvider()
+        let uploadEncoder = M4AAudioUploadEncoder()
 
-        let coordinator = DictationCoordinator(
-            dependencies: DictationDependencies(
-                audioRecorder: dictationAudioRecorder,
+        func dependencies(recorder: any AudioRecording) -> DictationDependencies {
+            DictationDependencies(
+                audioRecorder: recorder,
                 audioCaptureTrimmer: audioCaptureTrimmer,
                 microphonePermission: permissions,
                 textDelivery: textDelivery,
-                transcriber: transcriber,
-                cleaner: cleaner,
                 logger: logStore,
-                sessionArbiter: sessionArbiter
+                preferences: preferencesSnapshot,
+                secrets: coreSecrets,
+                uploadEncoder: uploadEncoder,
+                localSpeech: localSpeech,
+                localCleanup: localCleanup,
+                codex: codexAccount
             )
-        )
+        }
+        let coordinator = DictationCoordinator(dependencies: dependencies(recorder: dictationAudioRecorder))
+        // The connection test uses the bare recorder so it never archives its sample.
         let connectionTest = ConnectionTestCoordinator(
-            audioRecorder: audioRecorder,
-            audioCaptureTrimmer: audioCaptureTrimmer,
-            microphonePermission: permissions,
-            transcriber: transcriber,
-            logger: logStore,
-            now: Date.init,
-            sessionArbiter: sessionArbiter
+            dependencies: dependencies(recorder: audioRecorder),
+            dictation: coordinator
         )
 
         let appStore = AppStoreFactory.make(dependencies: AppStoreDependencies(
@@ -130,12 +128,14 @@ enum CompositionRoot {
             textDelivery: textDelivery,
             cleanupPromptExportReader: JSONCleanupPromptExportReader(),
             preferencesStore: preferencesStore,
+            preferencesSnapshot: preferencesSnapshot,
+            coreSecrets: coreSecrets,
+            secretMigrationCopies: secretMigrationCopies,
             recordingRetention: recordingRetention,
             recordingsFolderOpener: recordingArchive,
             keychain: KeychainStore(legacyService: LegacyMurmureMigration.legacyKeychainService),
-            codexCredentials: codexCredentials,
-            codexAuthenticator: CodexBrowserAuthenticator(),
-            modelCatalog: RemoteModelCatalogClient(transport: transport),
+            codexAccount: codexAccount,
+            modelCatalog: FFIModelCatalog(),
             audioCaptureTrimmingResources: audioCaptureTrimmingResources,
             providerAlerts: QueuedProviderAlertPresenter(),
             hotkeys: HotkeyService(),

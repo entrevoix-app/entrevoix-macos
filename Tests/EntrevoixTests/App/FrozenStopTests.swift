@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import Synchronization
 import XCTest
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 @testable import Entrevoix
 
 final class FrozenStopTests: XCTestCase {
@@ -10,8 +10,8 @@ final class FrozenStopTests: XCTestCase {
     func testKeyUpStopsAfterProviderRemoval() async throws {
         try await assertDirectStoreObservation()
         try await assertPendingPermissionCancellation()
-        try assertAccessibilityBlocksDirectStart()
-        let fixture = try Fixture()
+        try await assertAccessibilityBlocksDirectStart()
+        let fixture = try await Fixture()
         defer { fixture.dispose() }
         fixture.model.dictationSession.startRecording()
         await appWaitUntil("push-to-talk recording") { fixture.model.dictationSession.state == .recording }
@@ -26,7 +26,7 @@ final class FrozenStopTests: XCTestCase {
 
     @MainActor
     func testToggleStopsAfterProviderRemoval() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.dispose() }
         fixture.model.dictationSession.setMode(.toggle)
         fixture.model.dictationSession.handleKeyDown()
@@ -44,7 +44,7 @@ final class FrozenStopTests: XCTestCase {
 
     @MainActor
     func testWatchdogStopsAfterProviderRemoval() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.dispose() }
         fixture.model.dictationSession.startRecording()
         await appWaitUntil("recording with armed watchdog") {
@@ -73,7 +73,7 @@ final class FrozenStopTests: XCTestCase {
 
     @MainActor
     func testFinishStopsAfterNilSelection() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.dispose() }
         fixture.model.connectionTestStore.start()
         await appWaitUntil("connection recording before nil selection") {
@@ -94,7 +94,7 @@ final class FrozenStopTests: XCTestCase {
 
     @MainActor
     private func assertDirectStoreObservation() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.dispose() }
         let modeChanges = Mutex(0)
         let stateChanges = Mutex(0)
@@ -121,7 +121,7 @@ final class FrozenStopTests: XCTestCase {
         XCTAssertEqual(audioChanges.withLock { $0 }, 1)
         XCTAssertEqual(transcriptChanges.withLock { $0 }, 1)
 
-        let connection = try Fixture()
+        let connection = try await Fixture()
         defer { connection.dispose() }
         let connectionChanges = Mutex(0)
         withObservationTracking { _ = connection.model.connectionTestStore.state } onChange: {
@@ -138,7 +138,7 @@ final class FrozenStopTests: XCTestCase {
             for route in 0..<4 {
                 let permissions = PermissionSpy()
                 permissions.holdMicrophoneRequest = true
-                let fixture = try Fixture(permissions: permissions)
+                let fixture = try await Fixture(permissions: permissions)
                 defer { fixture.dispose() }
                 fixture.model.preferences.playFeedbackSounds = enabled
                 if route == 3 { fixture.model.connectionTestStore.start() }
@@ -169,10 +169,10 @@ final class FrozenStopTests: XCTestCase {
     }
 
     @MainActor
-    private func assertAccessibilityBlocksDirectStart() throws {
+    private func assertAccessibilityBlocksDirectStart() async throws {
         let permissions = PermissionSpy()
         permissions.microphonePermission = .granted
-        let fixture = try Fixture(permissions: permissions)
+        let fixture = try await Fixture(permissions: permissions)
         defer { fixture.dispose() }
         fixture.model.preferences.outputMode = .paste
         fixture.model.dictationSession.startRecording()
@@ -189,7 +189,7 @@ final class FrozenStopTests: XCTestCase {
         try await assertStopPreservesFrozenCleanupAndOutput()
 
         for mutation in Mutation.allCases {
-            let fixture = try Fixture()
+            let fixture = try await Fixture()
             defer { fixture.dispose() }
             fixture.model.dictationSession.startRecording()
             await appWaitUntil("dictation recording: \(mutation)") {
@@ -213,7 +213,7 @@ final class FrozenStopTests: XCTestCase {
     @MainActor
     func testFinishUsesFrozenRequestAfterProviderMutation() async throws {
         for mutation in Mutation.allCases {
-            let fixture = try Fixture()
+            let fixture = try await Fixture()
             defer { fixture.dispose() }
             fixture.model.connectionTestStore.start()
             await appWaitUntil("connection recording: \(mutation)") {
@@ -236,7 +236,7 @@ final class FrozenStopTests: XCTestCase {
     // Preservation checks share the regression oracle; no standalone passing tests added.
     @MainActor
     private func assertStopPreservesFrozenCleanupAndOutput() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.dispose() }
         fixture.model.dictationSession.startRecording()
         await appWaitUntil("dictation recording before cleanup/output edit") {
@@ -258,7 +258,7 @@ final class FrozenStopTests: XCTestCase {
     @MainActor
     private func assertInvalidSelectionStillBlocksStart() async throws {
         for mutation in Mutation.allCases {
-            let fixture = try Fixture()
+            let fixture = try await Fixture()
             defer { fixture.dispose() }
             fixture.mutate(mutation)
             fixture.model.dictationSession.startRecording()
@@ -266,7 +266,7 @@ final class FrozenStopTests: XCTestCase {
             XCTAssertEqual(fixture.model.dictationSession.state, .idle, "\(mutation)")
             XCTAssertEqual(fixture.model.connectionTestStore.state, .idle, "\(mutation)")
             XCTAssertEqual(fixture.recorder.startCount, 0, "\(mutation)")
-            let calls = await fixture.transcriber.calls
+            let calls = await fixture.server.calls
             XCTAssertTrue(calls.isEmpty, "\(mutation)")
             fixture.assertMutationRetained(mutation)
         }
@@ -274,7 +274,7 @@ final class FrozenStopTests: XCTestCase {
 
     @MainActor
     private func assertIdleStopAndFinishAreNoOps() async throws {
-        let fixture = try Fixture()
+        let fixture = try await Fixture()
         defer { fixture.dispose() }
         fixture.model.dictationSession.stopRecording()
         fixture.model.connectionTestStore.finish()
@@ -295,7 +295,7 @@ private enum Mutation: CaseIterable {
 private struct Fixture {
     let model: AppStore
     let recorder: AppRecorderSpy
-    let transcriber: AppTranscriberSpy
+    let server: TranscriptionServerStub
     let cleaner: AppSequencedCleaner
     let delivery: AppDeliverySpy
     let clock: AppDate
@@ -305,20 +305,21 @@ private struct Fixture {
     let feedback: FeedbackSpy
     let indicator: ListeningIndicatorSpy
     let capture: URL
-    let originalRequest: TranscriptionRequest
+    let originalModel: String
+    let originalAuthorization: String
     let originalPrompt: String
     let providerID: ProviderIdentifier
 
-    init(permissions suppliedPermissions: PermissionSpy? = nil) throws {
+    /// STT goes to a loopback server so the frozen request is observable on the wire; cleanup
+    /// goes to the Apple fake.
+    init(permissions suppliedPermissions: PermissionSpy? = nil) async throws {
+        let server = try await TranscriptionServerStub.start(reply: "raw")
+        let stt = server.profile()
+        let apiKey = UUID().uuidString
         var preferences = AppPreferences(interfaceLanguage: .english)
-        let stt = ProviderConfiguration.openAITranscription
-        let cleanup = ProviderConfiguration.openAIResponses
-        preferences.providerCatalog = [
-            .remote(RemoteProviderProfile(id: stt.id, kind: .openAICompatible, name: stt.name, baseURL: stt.baseURL, authentication: stt.authentication, customHeaderName: stt.customHeaderName, timeout: stt.timeout, stt: STTCapability(path: stt.path, model: stt.model))),
-            .remote(RemoteProviderProfile(id: cleanup.id, kind: .openAICompatible, name: cleanup.name, baseURL: cleanup.baseURL, authentication: cleanup.authentication, customHeaderName: cleanup.customHeaderName, timeout: cleanup.timeout, ttt: TTTCapability(path: cleanup.path, model: cleanup.model, format: .responses)))
-        ]
+        preferences.providerCatalog = [.remote(stt), .apple]
         preferences.selectedSTTProviderID = .remote(stt.id)
-        preferences.selectedTTTProviderID = .remote(cleanup.id)
+        preferences.selectedTTTProviderID = .apple
         preferences.sttLanguage = .french
         preferences.dictationDictionary = ["Entrevoix"]
         preferences.cleanupEnabled = true
@@ -326,7 +327,6 @@ private struct Fixture {
         preferences.trimLeadingAndTrailingSilence = false
         preferences.reduceLongInternalPauses = false
         let recorder = AppRecorderSpy()
-        let transcriber = AppTranscriberSpy(result: .success("raw"))
         let cleaner = AppSequencedCleaner(results: [.success("clean")])
         let delivery = AppDeliverySpy()
         let clock = AppDate()
@@ -340,21 +340,35 @@ private struct Fixture {
         let hotkeys = HotkeySpy()
         let feedback = FeedbackSpy()
         let indicator = ListeningIndicatorSpy()
+        let preferencesSnapshot = PreferencesSnapshot(preferences)
+        let coreSecrets = MemorySecretStore()
+        let dependencies = DictationDependencies(
+            audioRecorder: recorder,
+            microphonePermission: permissions,
+            textDelivery: delivery,
+            logger: logs,
+            preferences: preferencesSnapshot,
+            secrets: coreSecrets,
+            localSpeech: AppTranscriberSpy(),
+            localCleanup: cleaner
+        )
         let coordinator = DictationCoordinator(
-            dependencies: DictationDependencies(audioRecorder: recorder, microphonePermission: permissions, textDelivery: delivery, transcriber: transcriber, cleaner: cleaner, logger: logs),
+            dependencies: dependencies,
             now: { clock.value },
             sleep: { duration in try await watchdog.sleep(for: duration) }
         )
-        let connection = ConnectionTestCoordinator(audioRecorder: recorder, microphonePermission: permissions, transcriber: transcriber, logger: logs, now: { clock.value }, sessionArbiter: nil)
+        let connection = ConnectionTestCoordinator(dependencies: dependencies, dictation: coordinator, now: { clock.value })
         let model = AppStoreFactory.make(dependencies: AppStoreDependencies(
             coordinator: coordinator,
             connectionTest: connection,
             textDelivery: delivery,
             cleanupPromptExportReader: FrozenExportReader(),
             preferencesStore: PreferencesStoreSpy(preferences: preferences),
+            preferencesSnapshot: preferencesSnapshot,
+            coreSecrets: coreSecrets,
             recordingRetention: RecordingRetentionStore(preferencesStore: FrozenRetentionPreferences()),
             recordingsFolderOpener: FrozenFolderOpener(),
-            keychain: SecretStoreSpy(secrets: [stt.id: UUID().uuidString, cleanup.id: UUID().uuidString]),
+            keychain: SecretStoreSpy(secrets: [stt.id: apiKey]),
             hotkeys: hotkeys,
             launchAtLogin: LaunchAtLoginSpy(),
             feedback: feedback,
@@ -365,13 +379,13 @@ private struct Fixture {
             logStore: logs,
             now: { clock.value }
         ), initialPreferences: preferences)
-        let request = try XCTUnwrap(model.providerStore.makeTranscriptionRequest())
+        XCTAssertTrue(model.providerStore.isValidSTTSelection(.remote(stt.id)))
         let prompt = try XCTUnwrap(model.activeCleanupPrompt).instructions
         let capture = try appTemporaryFile()
         recorder.stopURL = capture
         self.model = model
         self.recorder = recorder
-        self.transcriber = transcriber
+        self.server = server
         self.cleaner = cleaner
         self.delivery = delivery
         self.clock = clock
@@ -381,7 +395,8 @@ private struct Fixture {
         self.feedback = feedback
         self.indicator = indicator
         self.capture = capture
-        originalRequest = request
+        originalModel = stt.stt?.model ?? ""
+        originalAuthorization = "Bearer \(apiKey)"
         originalPrompt = prompt
         providerID = .remote(stt.id)
     }
@@ -405,7 +420,10 @@ private struct Fixture {
             model.preferences = preferences
         }
         assertMutationRetained(mutation)
-        XCTAssertNil(model.providerStore.makeTranscriptionRequest())
+        // The rule the core's request builder applies; `assertInvalidSelectionStillBlocksStart` checks the core.
+        let configuration = model.preferences.provider(for: model.preferences.selectedSTTProviderID)?.remoteProfile?.configuration(for: .stt)
+        let usable = configuration.map { $0.validationIssues(apiKey: "").allSatisfy { $0 == .missingAPIKey } } ?? false
+        XCTAssertFalse(usable, "\(mutation)")
     }
 
     func assertMutationRetained(_ mutation: Mutation) {
@@ -434,14 +452,13 @@ private struct Fixture {
         XCTAssertEqual(recorder.cancelCount, 0)
         XCTAssertEqual(recorder.deleteCount, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: capture.path))
-        let calls = await transcriber.calls
+        let calls = await server.calls
         XCTAssertEqual(calls.count, 1)
         for call in calls {
-            XCTAssertEqual(call.audioURL, capture)
-            XCTAssertEqual(call.configuration, originalRequest.configuration)
-            XCTAssertTrue(call.apiKey == originalRequest.apiKey, "Frozen credential differs")
-            XCTAssertEqual(call.prompt, originalRequest.prompt)
-            XCTAssertEqual(call.language, originalRequest.language)
+            XCTAssertEqual(call.model, originalModel)
+            XCTAssertTrue(call.authorization == originalAuthorization, "Frozen credential differs")
+            XCTAssertEqual(call.prompt, "Entrevoix")
+            XCTAssertEqual(call.language, "fr")
         }
     }
 
@@ -458,6 +475,7 @@ private struct Fixture {
     func dispose() {
         model.dictationSession.cancelRecording()
         model.connectionTestStore.cancel()
+        Task { [server] in await server.stop() }
         if FileManager.default.fileExists(atPath: capture.path) {
             do { try FileManager.default.removeItem(at: capture) }
             catch { XCTFail("Failed to remove fixture capture") }

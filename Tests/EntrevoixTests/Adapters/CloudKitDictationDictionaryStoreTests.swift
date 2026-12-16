@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import XCTest
 @testable import Entrevoix
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 
 #if !M03_TEST_SEAM_MISSING
 final class CloudKitDictationDictionaryStoreTests: XCTestCase {
@@ -137,6 +137,21 @@ final class CloudKitDictationDictionaryStoreTests: XCTestCase {
         let actual = try await CloudKitDictationDictionaryStore(access: fake.access).fetchTerms()
         XCTAssertEqual(actual, ["A", "B", "0"])
     }
+
+    @MainActor
+    func testCanonicallyEquivalentTermsCollapseToFirstSpellingAndSaveWithoutTrapping() async throws {
+        let composed = "caf\u{E9}", decomposed = "cafe\u{301}"
+        let fixture = M03DictionaryFixture()
+        let fake = M03RecordAccessFake(pages: [[try fixture.term(composed, order: 0), try fixture.term(decomposed, order: 1), fixture.marker()]])
+        let fetchedTerms = try await CloudKitDictationDictionaryStore(access: fake.access).fetchTerms()
+        let fetched = try XCTUnwrap(fetchedTerms)
+        // Swift `==` equates the two forms, so compare scalars to prove the first spelling won.
+        XCTAssertEqual(fetched.map { Array($0.unicodeScalars) }, [Array(composed.unicodeScalars)])
+        let writes = M03WriteCapture()
+        try await CloudKitDictationDictionaryStore(access: writes.access(M03RecordAccessFake(pages: [[]])))
+            .saveTerms(fetched + [decomposed], replacing: [composed, decomposed])
+        m03AssertRecords(try XCTUnwrap(writes.batches.first), equalTo: [fixture.marker()])
+    }
 }
 
 // Passing dictionary controls run inside the red library regression, independently seeded per case.
@@ -205,5 +220,6 @@ final class CloudKitDictationDictionaryStoreTests: XCTestCase {
     func testMalformedLivePayloadThrowsEvenWithoutMarker() { XCTFail("M03 adapter seam missing") }
     func testCancellationAfterSuccessfulFinalContinuationThrowsAndNeverSeeds() { XCTFail("M03 adapter seam missing") }
     func testEqualOrdersUseLexicalTieBreakBeforeMissingOrders() { XCTFail("M03 adapter seam missing") }
+    func testCanonicallyEquivalentTermsCollapseToFirstSpellingAndSaveWithoutTrapping() { XCTFail("M03 adapter seam missing") }
 }
 #endif

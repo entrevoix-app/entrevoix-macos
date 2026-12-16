@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 @testable import Entrevoix
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 
 final class CloudSyncJournalTests: XCTestCase {
     private let journalKey = "entrevoix.cloud-sync-journal.v1"
@@ -159,61 +159,62 @@ final class CloudSyncJournalTests: XCTestCase {
     }
 
     @MainActor
-    func testEncodingFailure() throws {
-        for library in ["cleanup", "dictionary"] {
-            let fixture = try JournalDefaultsFixture()
-            defer { fixture.cleanUp() }
-            let logger = JournalLogger()
-            let values = JournalLibraryFixture()
-            let initial = CloudSyncJournal(defaults: fixture.defaults, logger: logger)
-            if library == "cleanup" {
-                XCTAssertTrue(initial.recordCleanup(previous: values.original, desired: values.intermediate))
-            } else {
-                XCTAssertTrue(initial.recordDictionary(previous: ["old", "keep"], desired: ["new", "keep"]))
-            }
-            let bytes = try XCTUnwrap(fixture.defaults.data(forKey: journalKey))
-            let journal = CloudSyncJournal(defaults: fixture.defaults, logger: logger, encoder: { _ in
-                throw NSError(domain: "private-instructions", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "private-instructions"])
-            })
-            XCTAssertTrue(journal.isAvailable)
-            if library == "cleanup" {
-                XCTAssertFalse(journal.recordCleanup(previous: values.intermediate, desired: values.desired))
-                XCTAssertEqual(journal.cleanup?.revision, 2)
-                XCTAssertEqual(journal.cleanup?.desired, values.desired)
-            } else {
-                XCTAssertFalse(journal.recordDictionary(previous: ["new", "keep"], desired: ["keep", "new"]))
-                XCTAssertEqual(journal.dictionary?.revision, 2)
-                XCTAssertEqual(journal.dictionary?.desired, ["keep", "new"])
-            }
-            XCTAssertFalse(journal.isAvailable)
-            XCTAssertEqual(fixture.defaults.data(forKey: journalKey), bytes)
-            XCTAssertTrue(fixture.defaults.bool(forKey: disabledKey))
-            let restarted = CloudSyncJournal(defaults: fixture.defaults, logger: logger)
-            XCTAssertFalse(restarted.isAvailable)
-            XCTAssertFalse(restarted.recordCleanup(previous: values.original, desired: values.desired))
-            XCTAssertFalse(restarted.recordDictionary(previous: ["old"], desired: ["new"]))
-            XCTAssertEqual(fixture.defaults.data(forKey: journalKey), bytes)
-            XCTAssertFalse(logger.messages.isEmpty)
-            XCTAssertEqual(Set(logger.messages), ["Cloud sync journal unavailable."])
-        }
+    func testDisabledFlag() throws {
+        let fixture = try JournalDefaultsFixture()
+        defer { fixture.cleanUp() }
+        let logger = JournalLogger()
+        let values = JournalLibraryFixture()
+        XCTAssertTrue(CloudSyncJournal(defaults: fixture.defaults, logger: logger)
+            .recordDictionary(previous: ["old"], desired: ["new"]))
+        let bytes = try XCTUnwrap(fixture.defaults.data(forKey: journalKey))
+        fixture.defaults.set(true, forKey: disabledKey)
+
+        let restarted = CloudSyncJournal(defaults: fixture.defaults, logger: logger)
+        XCTAssertFalse(restarted.isAvailable)
+        XCTAssertNil(restarted.dictionary)
+        XCTAssertFalse(restarted.prepareCleanup())
+        XCTAssertFalse(restarted.recordCleanup(previous: values.original, desired: values.desired))
+        XCTAssertFalse(restarted.recordDictionary(previous: ["new"], desired: ["newer"]))
+        XCTAssertEqual(fixture.defaults.data(forKey: journalKey), bytes)
+        XCTAssertEqual(logger.messages, ["Cloud sync journal unavailable."])
+    }
+
+    @MainActor
+    func testSwiftWrittenPayload() throws {
+        let fixture = try JournalDefaultsFixture()
+        defer { fixture.cleanUp() }
+        // Bytes written by the pre-migration Swift journal (entrevoix-core tests/fixtures/cloud_sync_journal.json).
+        let bytes = Data(#"{"cleanup":{"pendingPromptUpserts":[{"systemImageName":"quote.bubble","instructions":"Corrige l’orthographe.\nGarde le \"tutoiement\" et les accents : é à ç.\tFin\\","name":"Écriture “soignée”","id":"00000000-0000-0000-0000-000000000013"}],"desired":{"prompts":[{"systemImageName":"quote.bubble","instructions":"Corrige l’orthographe.\nGarde le \"tutoiement\" et les accents : é à ç.\tFin\\","name":"Écriture “soignée”","id":"00000000-0000-0000-0000-000000000013"},{"systemImageName":"terminal","instructions":"Keep code exact.","name":"Code","id":"00000000-0000-0000-0000-000000000011"}],"workflows":[{"promptIDs":["00000000-0000-0000-0000-000000000013","00000000-0000-0000-0000-000000000011"],"name":"Écrire puis coder","id":"00000000-0000-0000-0000-000000000030"}]},"pendingWorkflowDeletes":["00000000-0000-0000-0000-000000000031"],"revision":3,"pendingWorkflowUpserts":[{"promptIDs":["00000000-0000-0000-0000-000000000013","00000000-0000-0000-0000-000000000011"],"name":"Écrire puis coder","id":"00000000-0000-0000-0000-000000000030"}],"pendingPromptDeletes":["00000000-0000-0000-0000-000000000012"],"promptOrder":["00000000-0000-0000-0000-000000000013","00000000-0000-0000-0000-000000000011"],"confirmed":{"prompts":[{"systemImageName":"terminal","instructions":"Keep code exact.","name":"Code","id":"00000000-0000-0000-0000-000000000011"}],"workflows":[]}},"version":1,"dictionary":{"pendingDeletes":["Old"],"desired":["Symfony","CapRover"],"order":["Symfony","CapRover"],"pendingUpserts":["CapRover"],"revision":18446744073709551615}}"#.utf8)
+        fixture.defaults.set(bytes, forKey: journalKey)
+        let logger = JournalLogger()
+
+        let journal = CloudSyncJournal(defaults: fixture.defaults, logger: logger)
+        let cleanup = try XCTUnwrap(journal.cleanup)
+        let dictionary = try XCTUnwrap(journal.dictionary)
+        XCTAssertTrue(journal.isAvailable)
+        XCTAssertEqual(cleanup.revision, 3)
+        XCTAssertEqual(dictionary.revision, UInt64.max)
+        XCTAssertEqual(cleanup.desired.prompts.first?.name, "Écriture “soignée”")
+        XCTAssertEqual(dictionary.pendingDeletes, ["Old"])
+
+        XCTAssertTrue(journal.updateCleanupDesired(cleanup.desired, revision: 3))
+        let rewritten = try XCTUnwrap(fixture.defaults.data(forKey: journalKey))
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: rewritten) as? NSDictionary,
+                       try JSONSerialization.jsonObject(with: bytes) as? NSDictionary)
+        XCTAssertFalse(journal.recordDictionary(previous: ["Symfony"], desired: ["Symfony", "Overflow"]))
+        XCTAssertTrue(logger.messages.isEmpty)
     }
 
     @MainActor
     func testUnavailableWrappers() async throws {
-        for reason in ["future", "corrupt", "encoding", "encoding-restart"] {
+        for reason in ["future", "corrupt", "disabled"] {
             let fixture = try JournalDefaultsFixture()
             defer { fixture.cleanUp() }
             let logger = JournalLogger()
             let journal: CloudSyncJournal
-            if reason.hasPrefix("encoding") {
-                let initial = CloudSyncJournal(defaults: fixture.defaults, logger: logger)
-                XCTAssertTrue(initial.recordDictionary(previous: ["old"], desired: ["new"]))
-                let failing = CloudSyncJournal(defaults: fixture.defaults, logger: logger, encoder: { _ in
-                    throw NSError(domain: "private-instructions", code: 1)
-                })
-                XCTAssertFalse(failing.recordDictionary(previous: ["new"], desired: ["new", "keep"]))
-                journal = reason == "encoding" ? failing : CloudSyncJournal(defaults: fixture.defaults, logger: logger)
+            if reason == "disabled" {
+                fixture.defaults.set(true, forKey: disabledKey)
+                journal = CloudSyncJournal(defaults: fixture.defaults, logger: logger)
             } else {
                 let text = reason == "future" ? "{\"version\":2}" : "not-json"
                 fixture.defaults.set(Data(text.utf8), forKey: journalKey)

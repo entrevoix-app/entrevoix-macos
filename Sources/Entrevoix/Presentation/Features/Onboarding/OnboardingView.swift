@@ -1,5 +1,5 @@
 import KeyboardShortcuts
-import EntrevoixCore
+import EntrevoixKit
 import SwiftUI
 
 struct OnboardingView: View {

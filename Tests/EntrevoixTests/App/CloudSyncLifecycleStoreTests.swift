@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 @testable import Entrevoix
-@testable import EntrevoixCore
+@testable import EntrevoixKit
 
 final class CloudSyncLifecycleStoreTests: XCTestCase {
     @MainActor
@@ -185,13 +185,12 @@ final class CloudSyncLifecycleStoreTests: XCTestCase {
 
     @MainActor
     func testUnavailable() async throws {
-        for failure in ["corrupt", "future", "encoding"] {
+        for failure in ["corrupt", "future", "disabled"] {
             let f = try LifecycleFixture(failure: failure)
             defer { f.cleanUp() }
             let app = f.makeApp()
             await workerDrain()
             f.preferences.saved.removeAll()
-            f.encoding.fail = failure == "encoding"
             let invalidBytes = f.defaults.data(forKey: LifecycleFixture.journalKey)
             let prompt = CleanupPrompt(name: "Private edit", systemImageName: "quote.bubble", instructions: "fixture-private-instructions")
             XCTAssertNil(app.saveCleanupPrompt(prompt))
@@ -214,12 +213,7 @@ final class CloudSyncLifecycleStoreTests: XCTestCase {
             XCTAssertTrue(f.cloud.cleanupSaves.isEmpty)
             XCTAssertTrue(f.cloud.dictionarySaves.isEmpty)
             XCTAssertFalse(f.journal.isAvailable)
-            if failure == "encoding" {
-                XCTAssertTrue(f.defaults.bool(forKey: "entrevoix.cloud-sync-journal.disabled.v1"))
-                XCTAssertFalse(CloudSyncJournal(defaults: f.defaults, logger: f.logs).isAvailable)
-            } else {
-                XCTAssertEqual(f.defaults.data(forKey: LifecycleFixture.journalKey), invalidBytes)
-            }
+            XCTAssertEqual(f.defaults.data(forKey: LifecycleFixture.journalKey), invalidBytes)
             XCTAssertFalse(f.logs.entries.isEmpty)
             for entry in f.logs.entries {
                 XCTAssertFalse(entry.message.contains("fixture-private-instructions"))
@@ -519,7 +513,6 @@ private final class LifecycleFixture {
     let suite = "CloudSyncLifecycleStoreTests.\(UUID().uuidString)"
     let defaults: UserDefaults
     let logs = AppLogStore()
-    let encoding = LifecycleEncoding()
     let journal: CloudSyncJournal
     let preferences: LifecyclePreferences
     let keychain: SecretStoreSpy
@@ -548,16 +541,11 @@ private final class LifecycleFixture {
         if failure == "corrupt" || failure == "future" {
             defaults.set(Data((failure == "corrupt" ? "not-json" : "{\"version\":2}").utf8), forKey: Self.journalKey)
         }
-        if failure == "encoding" {
-            let encoding = encoding
-            journal = CloudSyncJournal(defaults: defaults, logger: logs, encoder: { payload in
-                if encoding.fail { throw NSError(domain: "fixture-private-instructions", code: 1) }
-                return try JSONEncoder().encode(payload)
-            })
-        } else {
-            journal = CloudSyncJournal(defaults: defaults, logger: logs)
+        if failure == "disabled" {
+            defaults.set(true, forKey: "entrevoix.cloud-sync-journal.disabled.v1")
         }
-        if !unknown && (failure == nil || failure == "encoding") {
+        journal = CloudSyncJournal(defaults: defaults, logger: logs)
+        if !unknown && failure == nil {
             XCTAssertTrue(journal.recordCleanup(previous: CleanupLibrary(prompts: [], workflows: []), desired: initial.library))
             XCTAssertTrue(journal.acknowledgeCleanup(initial.library, revision: journal.cleanup!.revision))
             XCTAssertTrue(journal.recordDictionary(previous: [], desired: initial.dictationDictionary))
@@ -573,10 +561,12 @@ private final class LifecycleFixture {
         let permissions = PermissionSpy()
         let recorder = AppRecorderSpy()
         let delivery = AppDeliverySpy()
-        let transcriber = AppTranscriberSpy()
-        let coordinator = DictationCoordinator(dependencies: DictationDependencies(audioRecorder: recorder, microphonePermission: permissions, textDelivery: delivery, transcriber: transcriber, cleaner: AppCleanerStub(), logger: logs))
-        let connection = ConnectionTestCoordinator(audioRecorder: recorder, microphonePermission: permissions, transcriber: transcriber, logger: logs)
-        return AppStoreFactory.make(dependencies: AppStoreDependencies(coordinator: coordinator, connectionTest: connection, textDelivery: delivery, cleanupPromptExportReader: LifecycleExport(prompt: imported), preferencesStore: preferences, recordingRetention: RecordingRetentionStore(preferencesStore: LifecycleRetention()), recordingsFolderOpener: LifecycleFolderOpener(), keychain: keychain, hotkeys: HotkeySpy(), launchAtLogin: LaunchAtLoginSpy(), feedback: FeedbackSpy(), listeningIndicator: ListeningIndicatorSpy(), permissions: permissions, cleanupLibraryCloudSync: cleanup, dictationDictionaryCloudSync: dictionary, logStore: logs, now: { .distantPast }), initialPreferences: initial ?? preferences.value)
+        let preferencesSnapshot = PreferencesSnapshot(initial ?? preferences.value)
+        let coreSecrets = MemorySecretStore()
+        let dependencies = DictationDependencies(audioRecorder: recorder, microphonePermission: permissions, textDelivery: delivery, logger: logs, preferences: preferencesSnapshot, secrets: coreSecrets, localSpeech: AppTranscriberSpy(), localCleanup: AppCleanerStub())
+        let coordinator = DictationCoordinator(dependencies: dependencies)
+        let connection = ConnectionTestCoordinator(dependencies: dependencies, dictation: coordinator)
+        return AppStoreFactory.make(dependencies: AppStoreDependencies(coordinator: coordinator, connectionTest: connection, textDelivery: delivery, cleanupPromptExportReader: LifecycleExport(prompt: imported), preferencesStore: preferences, preferencesSnapshot: preferencesSnapshot, coreSecrets: coreSecrets, recordingRetention: RecordingRetentionStore(preferencesStore: LifecycleRetention()), recordingsFolderOpener: LifecycleFolderOpener(), keychain: keychain, hotkeys: HotkeySpy(), launchAtLogin: LaunchAtLoginSpy(), feedback: FeedbackSpy(), listeningIndicator: ListeningIndicatorSpy(), permissions: permissions, cleanupLibraryCloudSync: cleanup, dictationDictionaryCloudSync: dictionary, logStore: logs, now: { .distantPast }), initialPreferences: initial ?? preferences.value)
     }
 
     func cleanUp() { defaults.removePersistentDomain(forName: suite) }
@@ -607,10 +597,6 @@ private struct LifecycleExport: CleanupPromptExportReading {
 private final class LifecycleRetention: RecordingRetentionPreferencesStoring {
     func loadDeleteAudioAfterTranscription() -> Bool { true }
     func saveDeleteAudioAfterTranscription(_ enabled: Bool) {}
-}
-
-private final class LifecycleEncoding {
-    var fail = false
 }
 
 @MainActor

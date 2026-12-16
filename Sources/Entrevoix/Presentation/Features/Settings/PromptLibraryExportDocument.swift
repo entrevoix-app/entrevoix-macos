@@ -1,4 +1,4 @@
-import EntrevoixCore
+import EntrevoixKit
 import SwiftUI
 import UniformTypeIdentifiers
 

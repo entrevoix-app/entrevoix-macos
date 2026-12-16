@@ -1,4 +1,4 @@
-import EntrevoixCore
+import EntrevoixKit
 import SwiftUI
 
 struct ConnectionTestControls: View {

@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 import Observation
 
 @MainActor
@@ -11,7 +11,6 @@ final class DictationStore {
 
     private let providerStore: ProviderStore
     private let permissionsStore: PermissionsStore
-    private let promptLibrary: PromptLibraryStore
     private let hotkeys: any HotkeyHandling
     private let textDelivery: any TextDelivering
     private let soundFeedback: any FeedbackPlaying
@@ -26,7 +25,6 @@ final class DictationStore {
         coordinator: DictationCoordinator,
         providerStore: ProviderStore,
         permissionsStore: PermissionsStore,
-        promptLibrary: PromptLibraryStore,
         hotkeys: any HotkeyHandling,
         textDelivery: any TextDelivering,
         soundFeedback: any FeedbackPlaying,
@@ -38,7 +36,6 @@ final class DictationStore {
         self.coordinator = coordinator
         self.providerStore = providerStore
         self.permissionsStore = permissionsStore
-        self.promptLibrary = promptLibrary
         self.hotkeys = hotkeys
         self.textDelivery = textDelivery
         self.soundFeedback = soundFeedback
@@ -118,16 +115,8 @@ final class DictationStore {
         guard canStart() else { return }
         guard automaticInsertionIsAvailable() else { return }
         if isErrorState { coordinator.dismissError() }
-        guard let request = makeRequest() else {
-            logStore.log("Error: no usable STT provider is selected.")
-            return
-        }
-        coordinator.startRecording(
-            request: request,
-            audioInput: providerStore.preferences.audioInputSelection,
-            trimLeadingAndTrailingSilence: providerStore.preferences.trimLeadingAndTrailingSilence,
-            reduceLongInternalPauses: providerStore.preferences.reduceLongInternalPauses
-        )
+        // The core builds the request from the preferences snapshot and logs an unusable selection.
+        coordinator.startRecording()
     }
 
     func stopRecording() {
@@ -189,14 +178,6 @@ final class DictationStore {
         return false
     }
 
-    private func makeRequest() -> DictationRequest? {
-        providerStore.makeDictationRequest(
-            activeCleanupSelection: promptLibrary.activeSelection,
-            cleanupPrompts: providerStore.preferences.cleanupPrompts,
-            cleanupWorkflows: providerStore.preferences.cleanupWorkflows
-        )
-    }
-
     private func handle(_ event: DictationEvent) {
         switch event {
         case .recordingTimedOut:
@@ -233,7 +214,6 @@ final class DictationStore {
                 arguments: [current, total]
             ), phase: .processing)
         case .providerUnavailable(let capability, let reason):
-            logStore.log("Apple \(capability.rawValue) unavailable (\(reason.rawValue)).")
             providerAlerts.presentUnavailable(capability: capability, reason: reason)
         case .sessionEnded:
             listeningIndicator.hide()

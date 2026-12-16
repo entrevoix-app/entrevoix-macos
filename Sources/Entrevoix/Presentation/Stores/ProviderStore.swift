@@ -1,5 +1,7 @@
 import Foundation
-import EntrevoixCore
+import protocol EntrevoixFFI.CodexAccountProtocol
+import enum EntrevoixFFI.EntrevoixError
+import EntrevoixKit
 import Observation
 
 @MainActor
@@ -8,8 +10,7 @@ final class ProviderStore {
     let preferencesStore: PreferencesStore
 
     private let modelCatalog: any RemoteModelDiscovering
-    private let codexCredentialsStore: any CodexCredentialsStoring
-    private let codexAuthenticator: any CodexAuthenticating
+    private let codexAccount: any CodexAccountProtocol
     private let audioCaptureTrimmingResources: any AudioCaptureTrimmingResourceManaging
     private let logStore: AppLogStore
     private let initialPreferencesAreFresh: Bool
@@ -30,16 +31,14 @@ final class ProviderStore {
     init(
         preferencesStore: PreferencesStore,
         modelCatalog: any RemoteModelDiscovering,
-        codexCredentialsStore: any CodexCredentialsStoring,
-        codexAuthenticator: any CodexAuthenticating,
+        codexAccount: any CodexAccountProtocol,
         audioCaptureTrimmingResources: any AudioCaptureTrimmingResourceManaging,
         logStore: AppLogStore,
         initialPreferencesAreFresh: Bool
     ) {
         self.preferencesStore = preferencesStore
         self.modelCatalog = modelCatalog
-        self.codexCredentialsStore = codexCredentialsStore
-        self.codexAuthenticator = codexAuthenticator
+        self.codexAccount = codexAccount
         self.audioCaptureTrimmingResources = audioCaptureTrimmingResources
         self.logStore = logStore
         self.initialPreferencesAreFresh = initialPreferencesAreFresh
@@ -128,25 +127,37 @@ final class ProviderStore {
     }
 
     func connectCodex() {
-        startCodexOperation(state: .connecting) { [codexAuthenticator, codexCredentialsStore] in
-            let credentials = try await codexAuthenticator.connect()
-            try Task.checkCancellation()
-            try await codexCredentialsStore.saveCodexCredentials(credentials)
+        startCodexOperation(state: .connecting) { [codexAccount] in
+            try await withTaskCancellationHandler {
+                // `onCancel` runs first when already cancelled; do not start a login then.
+                try Task.checkCancellation()
+                try await codexAccount.connect()
+            } onCancel: {
+                codexAccount.cancelConnect()
+            }
             return .connected
         }
     }
 
+    /// Abandons a pending login, then shows what the Keychain actually holds.
+    func cancelCodexConnection() {
+        guard codexConnectionState == .connecting else { return }
+        authenticationTask?.cancel()
+        authenticationTask = nil
+        refreshCodexConnectionState()
+    }
+
     func disconnectCodex() {
-        startCodexOperation(state: .connecting) { [codexCredentialsStore] in
-            try await codexCredentialsStore.saveCodexCredentials(nil)
+        startCodexOperation(state: .disconnecting) { [codexAccount] in
+            try await codexAccount.disconnect()
             return .disconnected
         }
     }
 
     func removeCodexProvider() {
         guard preferences.provider(for: .codex) != nil else { return }
-        startCodexOperation(state: .connecting) { [codexCredentialsStore] in
-            try await codexCredentialsStore.saveCodexCredentials(nil)
+        startCodexOperation(state: .disconnecting) { [codexAccount] in
+            try await codexAccount.disconnect()
             return .disconnected
         } onSuccess: { [weak self] in
             self?.removeProviderEntry(.codex)
@@ -314,134 +325,23 @@ final class ProviderStore {
         }
     }
 
-    func makeDictationRequest(
-        activeCleanupSelection: CleanupTransformationSelection?,
-        cleanupPrompts: [CleanupPrompt],
-        cleanupWorkflows: [CleanupWorkflow]
-    ) -> DictationRequest? {
-        guard let transcription = makeTranscriptionRequest() else { return nil }
-        let cleanup = preferences.cleanupEnabled
-            ? makeCleanupPlan(
-                selection: activeCleanupSelection,
-                prompts: cleanupPrompts,
-                workflows: cleanupWorkflows
-            )
-            : nil
-        return DictationRequest(
-            transcription: transcription,
-            cleanup: cleanup,
-            outputMode: preferences.outputMode
-        )
-    }
-
-    func makeTranscriptionRequest() -> TranscriptionRequest? {
-        guard let entry = preferences.provider(for: preferences.selectedSTTProviderID) else { return nil }
-        switch entry {
-        case .apple:
-            return TranscriptionRequest(
-                configuration: .openAITranscription,
-                apiKey: "",
-                prompt: preferences.dictationDictionaryPrompt,
-                language: preferences.sttLanguage.apiCode,
-                target: .apple(
-                    localeIdentifier: preferences.sttLanguage == .automatic ? nil : preferences.sttLanguage.apiCode,
-                    dictionaryTerms: preferences.dictationDictionary
-                )
-            )
-        case .codex:
-            return nil
-        case .remote(let profile):
-            guard let configuration = profile.configuration(for: .stt),
-                  configuration.validationIssues(apiKey: "").filter({ $0 != .missingAPIKey }).isEmpty else { return nil }
-            return TranscriptionRequest(
-                configuration: configuration,
-                apiKey: preferencesStore.apiKey(for: .remote(profile.id)),
-                prompt: preferences.dictationDictionaryPrompt,
-                language: preferences.sttLanguage.apiCode
-            )
-        }
-    }
-
-    private func makeCleanupPlan(
-        selection: CleanupTransformationSelection?,
-        prompts: [CleanupPrompt],
-        workflows: [CleanupWorkflow]
-    ) -> CleanupPlan? {
-        guard let selection,
-              let entry = preferences.provider(for: preferences.selectedTTTProviderID) else { return nil }
-
-        let kind: CleanupPlanKind
-        let steps: [CleanupStep]
-        switch selection {
-        case .prompt(let id):
-            guard let prompt = prompts.first(where: { $0.id == id }) else { return nil }
-            kind = .prompt
-            steps = [CleanupStep(promptID: prompt.id, promptName: prompt.name, prompt: prompt.instructions)]
-        case .workflow(let id):
-            guard let workflow = workflows.first(where: { $0.id == id }), workflow.isValid else { return nil }
-            steps = workflow.promptIDs.compactMap { promptID in
-                guard let prompt = prompts.first(where: { $0.id == promptID }) else { return nil }
-                return CleanupStep(promptID: prompt.id, promptName: prompt.name, prompt: prompt.instructions)
-            }
-            guard steps.count == workflow.promptIDs.count else { return nil }
-            kind = .workflow(id: workflow.id, name: workflow.name)
-        }
-
-        switch entry {
-        case .apple:
-            return CleanupPlan(
-                configuration: .openAIResponses,
-                apiKey: "",
-                format: .responses,
-                failurePolicy: preferences.cleanupFailurePolicy,
-                target: .apple(localeIdentifier: preferences.sttLanguage == .automatic ? nil : preferences.sttLanguage.apiCode),
-                kind: kind,
-                steps: steps
-            )
-        case .codex(let profile):
-            return CleanupPlan(
-                configuration: .codexResponses(model: profile.model),
-                apiKey: "",
-                format: .responses,
-                failurePolicy: preferences.cleanupFailurePolicy,
-                target: .codex,
-                language: preferences.sttLanguage.apiCode,
-                kind: kind,
-                steps: steps
-            )
-        case .remote(let profile):
-            guard let configuration = profile.configuration(for: .ttt),
-                  configuration.validationIssues(apiKey: "").filter({ $0 != .missingAPIKey }).isEmpty else { return nil }
-            return CleanupPlan(
-                configuration: configuration,
-                apiKey: preferencesStore.apiKey(for: .remote(profile.id)),
-                format: profile.ttt?.format ?? .responses,
-                failurePolicy: preferences.cleanupFailurePolicy,
-                target: profile.kind == .anthropic ? .anthropic : .remote,
-                language: preferences.sttLanguage.apiCode,
-                kind: kind,
-                steps: steps
-            )
-        }
-    }
-
     private func refreshCodexConnectionState() {
         let generation = UUID()
         authenticationGeneration = generation
         credentialStateTask?.cancel()
-        credentialStateTask = Task { [weak self, codexCredentialsStore] in
+        credentialStateTask = Task { [weak self, codexAccount] in
             do {
-                let credentials = try await codexCredentialsStore.readCodexCredentials()
+                let connected = try await codexAccount.isConnected()
                 try Task.checkCancellation()
                 guard let self, self.authenticationGeneration == generation else { return }
-                self.codexConnectionState = credentials == nil ? .disconnected : .connected
+                self.codexConnectionState = connected ? .connected : .disconnected
                 self.credentialStateTask = nil
-            } catch is CancellationError {
+            } catch where isCancellation(error) {
                 return
             } catch {
                 guard let self, self.authenticationGeneration == generation else { return }
                 self.codexConnectionState = .failed
-                self.logStore.log("Error: \(safeLogMessage(for: error))")
+                self.logStore.log("Error: \(codexLogMessage(for: error))")
                 self.credentialStateTask = nil
             }
         }
@@ -470,12 +370,12 @@ final class ProviderStore {
                 onSuccess()
                 self.codexConnectionState = finalState
                 self.authenticationTask = nil
-            } catch is CancellationError {
+            } catch where isCancellation(error) {
                 return
             } catch {
                 guard let self, self.authenticationGeneration == generation else { return }
                 self.codexConnectionState = .failed
-                self.logStore.log("Error: \(safeLogMessage(for: error))")
+                self.logStore.log("Error: \(codexLogMessage(for: error))")
                 self.authenticationTask = nil
             }
         }
@@ -490,4 +390,15 @@ final class ProviderStore {
         }
         preferencesStore.savePreferencesImmediately()
     }
+}
+
+/// The core reports a cancelled login as `.Cancelled`, which means the same as `CancellationError`.
+private func isCancellation(_ error: any Error) -> Bool {
+    error is CancellationError || (error as? EntrevoixFFI.EntrevoixError) == .Cancelled
+}
+
+/// The core's log message is the only part of its errors that is safe to log.
+private func codexLogMessage(for error: any Error) -> String {
+    if case EntrevoixFFI.EntrevoixError.Failed(_, let logMessage?) = error { return logMessage }
+    return safeLogMessage(for: error)
 }

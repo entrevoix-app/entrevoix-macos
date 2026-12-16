@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import EntrevoixCore
+import EntrevoixKit
 @testable import Entrevoix
 
 final class FoundationContractsTests: XCTestCase {
@@ -27,24 +27,22 @@ final class FoundationContractsTests: XCTestCase {
         try await dictionary.saveTerms([], replacing: nil)
         try await dictionary.ensureSubscription(id: "foundation-contracts")
 
-        let dictation = DictationCoordinator(dependencies: DictationDependencies(
+        let dependencies = DictationDependencies(
             audioRecorder: AppRecorderSpy(),
             microphonePermission: PermissionSpy(),
             textDelivery: AppDeliverySpy(),
-            transcriber: AppTranscriberSpy(),
-            cleaner: AppCleanerStub(),
-            logger: FoundationLoggerFake()
-        ))
-        let connection = ConnectionTestCoordinator(
-            audioRecorder: AppRecorderSpy(),
-            microphonePermission: PermissionSpy(),
-            transcriber: AppTranscriberSpy(),
-            logger: FoundationLoggerFake()
+            logger: FoundationLoggerFake(),
+            preferences: PreferencesSnapshot(AppPreferences()),
+            secrets: MemorySecretStore(),
+            localSpeech: AppTranscriberSpy(),
+            localCleanup: AppCleanerStub()
         )
+        let dictation = DictationCoordinator(dependencies: dependencies)
+        let connection = ConnectionTestCoordinator(dependencies: dependencies, dictation: dictation)
+        let _: () -> Void = dictation.startRecording
         let _: () -> Void = dictation.stopRecording
-        let _: (DictationRequest) -> Void = dictation.stopRecording(request:)
+        let _: () -> Void = connection.start
         let _: () -> Void = connection.finish
-        let _: (TranscriptionRequest) -> Void = connection.finish(request:)
         dictation.stopRecording()
         connection.finish()
 

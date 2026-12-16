@@ -1,5 +1,5 @@
 import AppKit
-import EntrevoixCore
+import EntrevoixKit
 import Foundation
 import XCTest
 @testable import Entrevoix

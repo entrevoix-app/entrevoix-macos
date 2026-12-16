@@ -5,22 +5,33 @@ set -euo pipefail
 repository_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repository_root"
 
-if [[ -d Sources/EntrevoixCore ]]; then
-    echo "EntrevoixCore belongs to the entrevoix-shared package, not this repository." >&2
+if [[ -d Sources/EntrevoixCore || -d Sources/EntrevoixKit ]]; then
+    echo "EntrevoixKit belongs to the entrevoix-core package, not this repository." >&2
+    exit 1
+fi
+
+if [[ -e Vendor ]]; then
+    echo "Vendored packages are retired; depend on entrevoix-core by URL." >&2
+    exit 1
+fi
+
+retired_modules='^[[:space:]]*(@[A-Za-z]+[[:space:]]+)*import[[:space:]]+Entrevoix(Core|OpenAIAdapters|AppleAdapters)([^[:alnum:]_]|$)'
+if grep -rnE "$retired_modules" Sources Tests; then
+    echo "Import EntrevoixKit or EntrevoixAppleKit instead of the retired vendored modules." >&2
     exit 1
 fi
 
 adapter_owned_ports='protocol (PermissionProviding|HotkeyHandling|LaunchAtLoginControlling|FeedbackPlaying)'
 if find Sources/Entrevoix/Adapters -type f -name '*.swift' -print0 \
     | xargs -0 grep -nH -E "$adapter_owned_ports"; then
-    echo "System-facing ports must live in the shared EntrevoixCore package." >&2
+    echo "System-facing ports must live in the EntrevoixKit package." >&2
     exit 1
 fi
 
 adapter_types="$(
     find Sources/Entrevoix/Adapters -type f -name '*.swift' -print0 \
         | xargs -0 grep -hEo \
-            '^(@MainActor )?(private )?(final )?(class|struct|actor) [A-Z][A-Za-z0-9_]*' \
+            '^(@MainActor )?(public |private )?(final )?(class|struct|actor) [A-Z][A-Za-z0-9_]*' \
         | awk '{ print $NF }' \
         | sort -u \
         | paste -sd '|' -

@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 import Observation
 
 @MainActor
@@ -39,14 +39,8 @@ final class ConnectionTestStore {
     var interfaceLocale: Locale { providerStore.interfaceLocale }
 
     func start() {
-        guard canStart(), state.isInactive,
-              let request = providerStore.makeTranscriptionRequest() else { return }
-        coordinator.start(
-            request: request,
-            audioInput: providerStore.preferences.audioInputSelection,
-            trimLeadingAndTrailingSilence: providerStore.preferences.trimLeadingAndTrailingSilence,
-            reduceLongInternalPauses: providerStore.preferences.reduceLongInternalPauses
-        )
+        guard canStart(), state.isInactive else { return }
+        coordinator.start()
     }
 
     func finish() {

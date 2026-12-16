@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 import Observation
 
 @MainActor
@@ -137,11 +137,8 @@ final class PromptLibraryStore {
 
     @discardableResult
     func saveWorkflow(_ workflow: CleanupWorkflow) -> CleanupWorkflowValidationError? {
-        guard workflow.promptIDs.allSatisfy({ id in preferences.cleanupPrompts.contains(where: { $0.id == id }) }) else {
-            return .missingPrompt
-        }
         let value: CleanupWorkflow
-        switch CleanupWorkflowLibrary.validatedSaving(workflow, into: preferences.cleanupWorkflows) {
+        switch CleanupWorkflowLibrary.validatedSaving(workflow, into: preferences.cleanupWorkflows, prompts: preferences.cleanupPrompts) {
         case .success(let workflow): value = workflow
         case .failure(let error): return error
         }

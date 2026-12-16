@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import EntrevoixCore
+import EntrevoixKit
 @testable import Entrevoix
 
 final class LocalizationTests: XCTestCase {
@@ -176,6 +176,7 @@ final class LocalizationTests: XCTestCase {
             "provider.models_load_failed",
             "codex.connect",
             "codex.ttt_only",
+            "codex.disconnecting",
             "prompts.actions",
             "prompts.back_to_library",
             "error.codex_not_connected",
@@ -183,8 +184,6 @@ final class LocalizationTests: XCTestCase {
             "stt_upload_format.wav.description",
             "stt_upload_format.m4a_aac",
             "stt_upload_format.m4a_aac.description",
-            "stt_upload_format.flac",
-            "stt_upload_format.flac.description",
             "stt_upload_format.compatibility_hint",
             "error.stt_audio_encoding_failed"
         ] {

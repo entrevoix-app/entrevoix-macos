@@ -1,6 +1,6 @@
 import AudioToolbox
 import CoreAudio
-import EntrevoixCore
+import EntrevoixKit
 import Foundation
 
 /// Watches the Core Audio hardware registry without ever changing its default device.

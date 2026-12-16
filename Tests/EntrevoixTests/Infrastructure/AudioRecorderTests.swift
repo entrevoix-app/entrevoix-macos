@@ -1,8 +1,8 @@
 import AVFoundation
 import AudioToolbox
 import CoreMedia
-@testable import EntrevoixAppleAdapters
-import EntrevoixCore
+@testable import EntrevoixAppleKit
+import EntrevoixKit
 import Speech
 import XCTest
 @testable import Entrevoix

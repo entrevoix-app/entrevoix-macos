@@ -1,5 +1,5 @@
 import Foundation
-import EntrevoixCore
+import EntrevoixKit
 import Observation
 
 @MainActor
@@ -173,6 +173,10 @@ final class AppStore {
 
     func connectCodex() {
         providerStore.connectCodex()
+    }
+
+    func cancelCodexConnection() {
+        providerStore.cancelCodexConnection()
     }
 
     func disconnectCodex() {

@@ -1,5 +1,5 @@
 import AppKit
-import EntrevoixCore
+import EntrevoixKit
 
 @MainActor
 final class TextDelivery: TextDelivering {
